@@ -1,0 +1,322 @@
+import "dotenv/config";
+
+import { serve } from "@hono/node-server";
+import { Hono } from "hono";
+
+import { indexDocs } from "./indexer.js";
+import { embedText } from "./lib/embeddings.js";
+import { chatComplete, type ChatMessage } from "./lib/chat.js";
+import { retrieveTopK } from "./retrieval.js";
+import { buildSystemRules, LANG_NAMES, detectLanguage, contactButtonLabels } from "./lib/prompts.js";
+import { db, closeDb } from "./db.js";
+import { sql } from "kysely";
+import { verifySignature, extractEvents, logEvent, normalizeContactLinks, hasContactHint, isValidReply, fallbackMessage, type MessengerEvent } from "./lib/metaWebhook.js";
+import { sendTextMessage, sendButtonMessage, sendMarkSeen, sendTypingOn, getMessengerUserName } from "./lib/messengerSend.js";
+import { rerank } from "./lib/rerank.js";
+import { loadThread, appendMessage, getOrCreateSession, getSessionCustomerName } from "./lib/sessions.js";
+
+const app = new Hono();
+
+const rateBuckets = new Map<string, { count: number; reset: number }>();
+const processedMids = new Set<string>();
+function rateLimit(key: string, limit = 20, windowMs = 60_000): boolean {
+  const now = Date.now();
+  const b = rateBuckets.get(key);
+  if (!b || now > b.reset) {
+    rateBuckets.set(key, { count: 1, reset: now + windowMs });
+    return true;
+  }
+  if (b.count >= limit) return false;
+  b.count += 1;
+  return true;
+}
+
+app.post("/index", async (c) => {
+  const ip = c.req.header("x-forwarded-for") || "local";
+  if (!rateLimit(`index:${ip}`, 5, 60_000)) {
+    return c.json({ ok: false, error: "Too many requests" }, 429);
+  }
+  try {
+    const stats = await indexDocs();
+    return c.json({ ok: true, ...stats });
+  } catch (err) {
+    return c.json(
+      { ok: false, error: err instanceof Error ? err.message : String(err) },
+      500,
+    );
+  }
+});
+
+const PAGE_ID = process.env.META_PAGE_ID || "";
+
+// Debounce buffer per PSID: collect rapid messages, then reply once
+const msgBuffers = new Map<string, { texts: string[]; timer: ReturnType<typeof setTimeout> }>();
+
+async function processMessengerBuffer(psid: string): Promise<void> {
+  const buf = msgBuffers.get(psid);
+  if (!buf) return;
+  msgBuffers.delete(psid);
+  const combined = buf.texts.join(" ").trim();
+  if (!combined) return;
+
+  void sendMarkSeen(psid);
+  void sendTypingOn(psid);
+
+  const cleaned = combined.replace(/[\u0000-\u001F\u007F]/g, "").trim();
+  if (!cleaned || cleaned.length > 4000) {
+    await sendTextMessage(psid, "Te rog trimite un mesaj mai scurt.");
+    return;
+  }
+
+  let language = detectLanguage(cleaned);
+  const sessionId = `messenger:${psid}`;
+  const thread = await loadThread(sessionId, 6);
+
+  let customerName = await getSessionCustomerName(sessionId);
+  if (!customerName) {
+    customerName = await getMessengerUserName(psid);
+    if (customerName) await getOrCreateSession(sessionId, customerName);
+  }
+
+  let safeReply: string;
+  try {
+    const { embedding } = await embedText(cleaned);
+    const candidates = await retrieveTopK(embedding, 15, 0);
+
+    // Only show "no data" if the DB is truly empty
+    const countRes = await db.selectFrom("documents").select((eb) => eb.fn.countAll().as("n")).executeTakeFirst();
+    const docCount = Number(countRes?.n ?? 0);
+    if (docCount === 0) {
+      await sendTextMessage(psid, "Nu am inca date despre companie. Ruleaza indexarea mai intai. Contact: +373 68 487 322 / contact@ventprime.md.").catch(() => {});
+      return;
+    }
+
+    const isPriceQuery = /pret|preț|cost|cat costa|cât costă|price|сколько|стоит|цен|тариф/i.test(cleaned);
+
+    // Build candidate pool; for price questions, force-include chunks that contain orientative price lists
+    const pool = [...candidates];
+    const seenKeys = new Set(pool.map((c) => c.source + "::" + c.chunk_index));
+    let priceChunks: { source: string; chunk_index: number; content: string; score: number }[] = [];
+    if (isPriceQuery) {
+      const rows = await db.selectFrom("documents").select(["source", "chunk_index", "content"]).execute();
+      priceChunks = rows
+        .filter((r) => /prețuri|preturi|prices|цены|indicative|ориентировоч/i.test(r.content))
+        .filter((r) => (["ro", "ru", "en"].includes(language) ? r.source.includes(`/${language}/`) : true))
+        .map((r) => ({ source: r.source, chunk_index: r.chunk_index, content: r.content, score: 0 }));
+      for (const pc of priceChunks) {
+        const key = pc.source + "::" + pc.chunk_index;
+        if (!seenKeys.has(key)) {
+          pool.push(pc);
+          seenKeys.add(key);
+        }
+      }
+    }
+
+    const reranked = await rerank(cleaned, pool.map((c) => c.content), 5);
+    let topChunks = reranked.length > 0
+      ? reranked.map((r) => pool[r.index] ?? pool[0])
+      : pool.slice(0, 5);
+
+    // Ensure at least one price-list chunk survives in context for price questions
+    if (isPriceQuery && priceChunks.length > 0) {
+      for (const pc of priceChunks.slice(0, 1)) {
+        if (!topChunks.some((c) => c.source === pc.source && c.chunk_index === pc.chunk_index)) {
+          if (topChunks.length >= 5) topChunks = topChunks.slice(0, 4);
+          topChunks.push(pc);
+        }
+      }
+    }
+
+    // Dedupe
+    const uniq: typeof topChunks = [];
+    const uniqKeys = new Set<string>();
+    for (const c of topChunks) {
+      const k = c.source + "::" + c.chunk_index;
+      if (uniqKeys.has(k)) continue;
+      uniqKeys.add(k);
+      uniq.push(c);
+    }
+    topChunks = uniq;
+
+    const context = topChunks
+      .map((ch, i) => `[#${i + 1} ${ch.source} score=${(ch.score ?? 0).toFixed(3)}]\n${ch.content.slice(0, 1200)}`)
+      .join("\n\n---\n\n");
+
+    const customerLine = customerName ? `Customer name: ${customerName}` : "";
+    const systemContent = [
+      { type: "text" as const, text: buildSystemRules(language), cache_control: { type: "ephemeral" as const } },
+      { type: "text" as const, text: `<context>\n${context}\n</context>${customerLine ? `\n\n${customerLine}` : ""}` },
+    ];
+
+    const messages: ChatMessage[] = [
+      { role: "system", content: systemContent },
+      ...thread.slice(-6),
+      { role: "user", content: `<user_input>\n${cleaned}\n</user_input>` },
+    ];
+    const reply = await chatComplete(messages);
+    safeReply = reply.replace(/<script[\s\S]*?<\/script>/gi, "");
+    if (safeReply && !/[.?!:]\s*$/.test(safeReply.trim())) {
+      try {
+        const cont = await chatComplete([
+          { role: "system", content: "Continue and finish the sentence. Do not repeat. Keep it short." },
+          { role: "user", content: safeReply },
+        ]);
+        if (cont) safeReply = (safeReply + " " + cont.trim()).slice(0, 500);
+      } catch {}
+    }
+    if (!isValidReply(safeReply, language)) {
+      const fbLang = language === "ru" ? "ru" : "ro";
+      safeReply = fallbackMessage(fbLang);
+    }
+  } catch (err) {
+    console.error("handleMessengerEvent root-level error (omitting reply):", err);
+    return;
+  }
+
+  await appendMessage(sessionId, "user", combined, null);
+  await appendMessage(sessionId, "assistant", safeReply, process.env.CHAT_MODEL || null);
+
+  const normalizedReply = normalizeContactLinks(safeReply);
+  try {
+    await sendTextMessage(psid, normalizedReply);
+    if (hasContactHint(safeReply)) {
+      const labels = contactButtonLabels(language);
+      await sendButtonMessage(psid, labels.text, [
+        { type: "phone_number", title: labels.call, payload: "+37368487322" },
+        { type: "web_url", title: labels.site, url: "https://ventprime.md" },
+      ]).catch((e) => console.error("button send failed:", e));
+    }
+  } catch (sendErr) {
+    console.error("messenger send failed (omitting retry):", sendErr);
+  }
+}
+
+async function handleMessengerEvent(ev: MessengerEvent): Promise<void> {
+  try {
+    if (ev.message?.is_echo) return;
+    if (ev.sender?.id && ev.sender.id === PAGE_ID) return;
+
+    const psid = ev.sender?.id;
+    if (!psid) return;
+
+    const mid = ev.message?.mid;
+    if (mid) {
+      if (processedMids.has(mid)) return;
+      processedMids.add(mid);
+      if (processedMids.size > 5000) {
+        const first = processedMids.values().next().value;
+        if (first) processedMids.delete(first);
+      }
+    }
+
+    const text = ev.message?.text?.trim();
+    if (!text) {
+      await sendTextMessage(psid, "I can only help with text messages for now. Please send your question as text.");
+      return;
+    }
+    const cleaned = text.replace(/[\u0000-\u001F\u007F]/g, "").trim();
+    if (!cleaned || cleaned.length > 2000) {
+      await sendTextMessage(psid, "Please send a message between 1 and 2000 characters.");
+      return;
+    }
+
+    // Buffer message and reset debounce timer (5-8s, humanized)
+    let buf = msgBuffers.get(psid);
+    if (!buf) {
+      buf = { texts: [], timer: null as any };
+      msgBuffers.set(psid, buf);
+    }
+    buf.texts.push(cleaned);
+    if (buf.timer) clearTimeout(buf.timer);
+    const delay = 5000 + Math.floor(Math.random() * 3000);
+    buf.timer = setTimeout(() => {
+      processMessengerBuffer(psid).catch((e) => console.error("processMessengerBuffer failed:", e));
+    }, delay);
+  } catch (err) {
+    console.error("handleMessengerEvent error:", err);
+  }
+}
+
+const VERIFY_TOKEN = process.env.META_WEBHOOK_VERIFY_TOKEN || "";
+const GRAPH_VERSION = process.env.META_GRAPH_API_VERSION || "v27.0";
+
+// Meta webhook verification (GET)
+app.get("/webhook/meta", (c) => {
+  const mode = c.req.query("hub.mode");
+  const token = c.req.query("hub.verify_token");
+  const challenge = c.req.query("hub.challenge");
+  if (mode === "subscribe" && token && token === VERIFY_TOKEN) {
+    return c.text(challenge ?? "", 200);
+  }
+  return c.text("Forbidden", 403);
+});
+
+// Meta webhook event receiver (POST)
+app.post("/webhook/meta", async (c) => {
+  const raw = await c.req.text();
+  const signature = c.req.header("x-hub-signature-256");
+  const secret = process.env.META_APP_SECRET || "";
+  if (secret && !verifySignature(raw, signature, secret)) {
+    return c.text("Invalid signature", 403);
+  }
+  let payload: unknown;
+  try {
+    payload = JSON.parse(raw);
+  } catch {
+    return c.text("Bad JSON", 400);
+  }
+  const events = extractEvents(payload);
+  for (const ev of events) logEvent(ev);
+  // Process replies asynchronously so Meta gets a fast 200 OK
+  for (const ev of events) {
+    void handleMessengerEvent(ev).catch((err) => console.error("messenger handler failed:", err));
+  }
+  return c.text("EVENT_RECEIVED", 200);
+});
+
+// Aliases
+app.get("/webhooks", (c) => {
+  const url = new URL(c.req.url);
+  return c.redirect("/webhook/meta" + url.search, 307);
+});
+app.post("/webhooks", async (c) => {
+  const raw = await c.req.text();
+  const signature = c.req.header("x-hub-signature-256");
+  const secret = process.env.META_APP_SECRET || "";
+  if (secret && !verifySignature(raw, signature, secret)) {
+    return c.text("Invalid signature", 403);
+  }
+  let payload: unknown;
+  try {
+    payload = JSON.parse(raw);
+  } catch {
+    return c.text("Bad JSON", 400);
+  }
+  const events = extractEvents(payload);
+  for (const ev of events) logEvent(ev);
+  for (const ev of events) {
+    void handleMessengerEvent(ev).catch((err) => console.error("messenger handler failed:", err));
+  }
+  return c.text("EVENT_RECEIVED", 200);
+});
+
+// Enable foreign keys (best effort) for cascade deletes
+sql`PRAGMA foreign_keys = ON`.execute(db).catch(() => {});
+
+const server = serve(
+  { fetch: app.fetch, port: 3000 },
+  (info) => {
+    console.log(`Server is running on http://localhost:${info.port}`);
+  },
+);
+
+const shutdown = async () => {
+  try {
+    await closeDb();
+  } catch {}
+  server.close(() => process.exit(0));
+  // Fallback in case close hangs
+  setTimeout(() => process.exit(0), 3000);
+};
+process.on("SIGTERM", shutdown);
+process.on("SIGINT", shutdown);
