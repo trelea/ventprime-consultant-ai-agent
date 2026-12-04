@@ -33,3 +33,7 @@ lerna-debug.log*
 opencode.json
 /dist
 /node_modules
+
+# cloudflare
+.wrangler/
+.dev.vars

@@ -7,7 +7,11 @@ export interface RerankResult {
   document: { text: string };
 }
 
-export async function rerank(query: string, documents: string[], topN = 3): Promise<RerankResult[]> {
+export async function rerank(
+  query: string,
+  documents: string[],
+  topN = 3,
+): Promise<RerankResult[]> {
   if (documents.length === 0) return [];
   const apiKey = process.env.OPENROUTER_API_KEY;
   if (!apiKey) throw new Error("OPENROUTER_API_KEY is not set");

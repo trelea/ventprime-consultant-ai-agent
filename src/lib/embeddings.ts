@@ -1,4 +1,3 @@
-import "dotenv/config";
 import { createHash } from "node:crypto";
 
 const OPENROUTER_URL = "https://openrouter.ai/api/v1/embeddings";
@@ -69,7 +68,9 @@ export async function embedTexts(texts: string[]): Promise<number[][]> {
   if (!apiKey) throw new Error("OPENROUTER_API_KEY is not set");
 
   // Check cache first
-  const result: (number[] | null)[] = texts.map((t) => cache.get(hashText(t)) ?? null);
+  const result: (number[] | null)[] = texts.map(
+    (t) => cache.get(hashText(t)) ?? null,
+  );
   const toFetch: { idx: number; text: string }[] = [];
   texts.forEach((t, i) => {
     if (!result[i]) toFetch.push({ idx: i, text: t });

@@ -1,7 +1,10 @@
 import { db } from "../db.js";
 import type { ChatMessage } from "../lib/chat.js";
 
-export async function getOrCreateSession(sessionKey: string, customerName?: string | null): Promise<number> {
+export async function getOrCreateSession(
+  sessionKey: string,
+  customerName?: string | null,
+): Promise<number> {
   const existing = await db
     .selectFrom("chat_sessions")
     .select(["id", "customer_name"])
@@ -9,7 +12,9 @@ export async function getOrCreateSession(sessionKey: string, customerName?: stri
     .executeTakeFirst();
 
   if (existing) {
-    const updates: { updated_at: string; customer_name?: string } = { updated_at: new Date().toISOString() };
+    const updates: { updated_at: string; customer_name?: string } = {
+      updated_at: new Date().toISOString(),
+    };
     if (customerName && !existing.customer_name) {
       updates.customer_name = customerName;
     }
@@ -24,13 +29,20 @@ export async function getOrCreateSession(sessionKey: string, customerName?: stri
   const now = new Date().toISOString();
   const inserted = await db
     .insertInto("chat_sessions")
-    .values({ session_key: sessionKey, customer_name: customerName ?? null, created_at: now, updated_at: now })
+    .values({
+      session_key: sessionKey,
+      customer_name: customerName ?? null,
+      created_at: now,
+      updated_at: now,
+    })
     .returning("id")
     .executeTakeFirstOrThrow();
   return inserted.id;
 }
 
-export async function getSessionCustomerName(sessionKey: string): Promise<string | null> {
+export async function getSessionCustomerName(
+  sessionKey: string,
+): Promise<string | null> {
   const row = await db
     .selectFrom("chat_sessions")
     .select("customer_name")
@@ -39,7 +51,10 @@ export async function getSessionCustomerName(sessionKey: string): Promise<string
   return row?.customer_name ?? null;
 }
 
-export async function loadThread(sessionKey: string, limit = 6): Promise<ChatMessage[]> {
+export async function loadThread(
+  sessionKey: string,
+  limit = 6,
+): Promise<ChatMessage[]> {
   const session = await db
     .selectFrom("chat_sessions")
     .select("id")
@@ -69,7 +84,10 @@ export async function deleteSession(sessionKey: string): Promise<void> {
     .executeTakeFirst();
   if (!session) return;
   // Cascade in code (reliable even if PRAGMA foreign_keys is off)
-  await db.deleteFrom("chat_messages").where("session_id", "=", session.id).execute();
+  await db
+    .deleteFrom("chat_messages")
+    .where("session_id", "=", session.id)
+    .execute();
   await db.deleteFrom("chat_sessions").where("id", "=", session.id).execute();
 }
 
@@ -82,7 +100,13 @@ export async function appendMessage(
   const sessionId = await getOrCreateSession(sessionKey);
   await db
     .insertInto("chat_messages")
-    .values({ session_id: sessionId, role, content, model_used: modelUsed, created_at: new Date().toISOString() })
+    .values({
+      session_id: sessionId,
+      role,
+      content,
+      model_used: modelUsed,
+      created_at: new Date().toISOString(),
+    })
     .execute();
   await db
     .updateTable("chat_sessions")

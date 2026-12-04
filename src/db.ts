@@ -1,5 +1,3 @@
-import "dotenv/config";
-
 import { Kysely } from "kysely";
 import type { Generated } from "kysely";
 import { LibsqlDialect } from "@libsql/kysely-libsql";

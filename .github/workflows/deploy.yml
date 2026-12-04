@@ -1,0 +1,76 @@
+name: Deploy to Cloudflare Workers
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+
+      - run: npm ci
+
+      - name: Typecheck
+        run: npx tsc --noEmit
+
+      - name: Push secrets to Cloudflare
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          META_APP_SECRET: ${{ secrets.META_APP_SECRET }}
+          META_WEBHOOK_VERIFY_TOKEN: ${{ secrets.META_WEBHOOK_VERIFY_TOKEN }}
+          META_PAGE_ID: ${{ secrets.META_PAGE_ID }}
+          META_PAGE_ACCESS_TOKEN: ${{ secrets.META_PAGE_ACCESS_TOKEN }}
+          VENTPRIME_SYSTEM_USER_TOKEN: ${{ secrets.VENTPRIME_SYSTEM_USER_TOKEN }}
+          TURSO_DATABASE_URL: ${{ secrets.TURSO_DATABASE_URL }}
+          TURSO_AUTH_TOKEN: ${{ secrets.TURSO_AUTH_TOKEN }}
+          OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
+          CHAT_MODEL: ${{ secrets.CHAT_MODEL }}
+          CHAT_MAX_TOKENS: ${{ secrets.CHAT_MAX_TOKENS }}
+          META_GRAPH_API_VERSION: ${{ secrets.META_GRAPH_API_VERSION }}
+          LOCAL_WEBHOOK_URL: ${{ secrets.LOCAL_WEBHOOK_URL }}
+          LOCAL_TEST_PSID: ${{ secrets.LOCAL_TEST_PSID }}
+        run: |
+          jq -n \
+            --arg META_APP_SECRET "$META_APP_SECRET" \
+            --arg META_WEBHOOK_VERIFY_TOKEN "$META_WEBHOOK_VERIFY_TOKEN" \
+            --arg META_PAGE_ID "$META_PAGE_ID" \
+            --arg META_PAGE_ACCESS_TOKEN "$META_PAGE_ACCESS_TOKEN" \
+            --arg VENTPRIME_SYSTEM_USER_TOKEN "$VENTPRIME_SYSTEM_USER_TOKEN" \
+            --arg TURSO_DATABASE_URL "$TURSO_DATABASE_URL" \
+            --arg TURSO_AUTH_TOKEN "$TURSO_AUTH_TOKEN" \
+            --arg OPENROUTER_API_KEY "$OPENROUTER_API_KEY" \
+            --arg CHAT_MODEL "$CHAT_MODEL" \
+            --arg CHAT_MAX_TOKENS "$CHAT_MAX_TOKENS" \
+            --arg META_GRAPH_API_VERSION "$META_GRAPH_API_VERSION" \
+            --arg LOCAL_WEBHOOK_URL "$LOCAL_WEBHOOK_URL" \
+            --arg LOCAL_TEST_PSID "$LOCAL_TEST_PSID" \
+            '{
+              META_APP_SECRET: $META_APP_SECRET,
+              META_WEBHOOK_VERIFY_TOKEN: $META_WEBHOOK_VERIFY_TOKEN,
+              META_PAGE_ID: $META_PAGE_ID,
+              META_PAGE_ACCESS_TOKEN: $META_PAGE_ACCESS_TOKEN,
+              VENTPRIME_SYSTEM_USER_TOKEN: $VENTPRIME_SYSTEM_USER_TOKEN,
+              TURSO_DATABASE_URL: $TURSO_DATABASE_URL,
+              TURSO_AUTH_TOKEN: $TURSO_AUTH_TOKEN,
+              OPENROUTER_API_KEY: $OPENROUTER_API_KEY,
+              CHAT_MODEL: $CHAT_MODEL,
+              CHAT_MAX_TOKENS: $CHAT_MAX_TOKENS,
+              META_GRAPH_API_VERSION: $META_GRAPH_API_VERSION,
+              LOCAL_WEBHOOK_URL: $LOCAL_WEBHOOK_URL,
+              LOCAL_TEST_PSID: $LOCAL_TEST_PSID
+            }' > secrets.json
+          npx wrangler secret bulk secrets.json
+
+      - name: Deploy
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: npx wrangler deploy

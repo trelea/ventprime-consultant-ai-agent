@@ -27,11 +27,29 @@ export function detectLanguage(text: string): string {
   if (/[а-яА-ЯёЁ]/.test(cleaned)) return "ru";
   if (/[ăâîșțĂÂÎȘȚ]/.test(cleaned)) return "ro";
   // Russian transliteration markers
-  if (/\b(mne|nada|comnatah|aeresiere|zdravstvuyte|privet|spasibo|pozhaluysta|ventilyaciya|skolko|stoit|klapany|plesen|kondensat|vlagi|kvartira|remont|montazh|ustanovka)\b/i.test(cleaned)) return "ru";
+  if (
+    /\b(mne|nada|comnatah|aeresiere|zdravstvuyte|privet|spasibo|pozhaluysta|ventilyaciya|skolko|stoit|klapany|plesen|kondensat|vlagi|kvartira|remont|montazh|ustanovka)\b/i.test(
+      cleaned,
+    )
+  )
+    return "ru";
   // English markers (check before Romanian stems, since "ventilation" contains "ventilat")
-  if (/\b(the|and|is|are|you|we|can|help|please|what|how|price|cost|ventilation|natural|valve)\b/i.test(cleaned) && !/pret|mucegai|condens|umiditate|supapa|clapeta|gaurire|fereastra/i.test(cleaned)) return "en";
+  if (
+    /\b(the|and|is|are|you|we|can|help|please|what|how|price|cost|ventilation|natural|valve)\b/i.test(
+      cleaned,
+    ) &&
+    !/pret|mucegai|condens|umiditate|supapa|clapeta|gaurire|fereastra/i.test(
+      cleaned,
+    )
+  )
+    return "en";
   // Romanian stems (allow suffixes: pretul, ventilatia, etc.)
-  if (/pret|ventilat|mucegai|condens|umiditate|supapa|clapeta|gaurire|fereastra|perete|montare|instalare|costa/i.test(cleaned)) return "ro";
+  if (
+    /pret|ventilat|mucegai|condens|umiditate|supapa|clapeta|gaurire|fereastra|perete|montare|instalare|costa/i.test(
+      cleaned,
+    )
+  )
+    return "ro";
   return "en";
 }
 

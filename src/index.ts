@@ -1,19 +1,41 @@
-import "dotenv/config";
-
-import { serve } from "@hono/node-server";
 import { Hono } from "hono";
 
 import { indexDocs } from "./indexer.js";
 import { embedText } from "./lib/embeddings.js";
 import { chatComplete, type ChatMessage } from "./lib/chat.js";
 import { retrieveTopK } from "./retrieval.js";
-import { buildSystemRules, LANG_NAMES, detectLanguage, contactButtonLabels } from "./lib/prompts.js";
+import {
+  buildSystemRules,
+  LANG_NAMES,
+  detectLanguage,
+  contactButtonLabels,
+} from "./lib/prompts.js";
 import { db, closeDb } from "./db.js";
 import { sql } from "kysely";
-import { verifySignature, extractEvents, logEvent, normalizeContactLinks, hasContactHint, isValidReply, fallbackMessage, type MessengerEvent } from "./lib/metaWebhook.js";
-import { sendTextMessage, sendButtonMessage, sendMarkSeen, sendTypingOn, getMessengerUserName } from "./lib/messengerSend.js";
+import {
+  verifySignature,
+  extractEvents,
+  logEvent,
+  normalizeContactLinks,
+  hasContactHint,
+  isValidReply,
+  fallbackMessage,
+  type MessengerEvent,
+} from "./lib/metaWebhook.js";
+import {
+  sendTextMessage,
+  sendButtonMessage,
+  sendMarkSeen,
+  sendTypingOn,
+  getMessengerUserName,
+} from "./lib/messengerSend.js";
 import { rerank } from "./lib/rerank.js";
-import { loadThread, appendMessage, getOrCreateSession, getSessionCustomerName } from "./lib/sessions.js";
+import {
+  loadThread,
+  appendMessage,
+  getOrCreateSession,
+  getSessionCustomerName,
+} from "./lib/sessions.js";
 
 const app = new Hono();
 
@@ -50,7 +72,10 @@ app.post("/index", async (c) => {
 const PAGE_ID = process.env.META_PAGE_ID || "";
 
 // Debounce buffer per PSID: collect rapid messages, then reply once
-const msgBuffers = new Map<string, { texts: string[]; timer: ReturnType<typeof setTimeout> }>();
+const msgBuffers = new Map<
+  string,
+  { texts: string[]; timer: ReturnType<typeof setTimeout> }
+>();
 
 async function processMessengerBuffer(psid: string): Promise<void> {
   const buf = msgBuffers.get(psid);
@@ -84,25 +109,55 @@ async function processMessengerBuffer(psid: string): Promise<void> {
     const candidates = await retrieveTopK(embedding, 15, 0);
 
     // Only show "no data" if the DB is truly empty
-    const countRes = await db.selectFrom("documents").select((eb) => eb.fn.countAll().as("n")).executeTakeFirst();
+    const countRes = await db
+      .selectFrom("documents")
+      .select((eb) => eb.fn.countAll().as("n"))
+      .executeTakeFirst();
     const docCount = Number(countRes?.n ?? 0);
     if (docCount === 0) {
-      await sendTextMessage(psid, "Nu am inca date despre companie. Ruleaza indexarea mai intai. Contact: +373 68 487 322 / contact@ventprime.md.").catch(() => {});
+      await sendTextMessage(
+        psid,
+        "Nu am inca date despre companie. Ruleaza indexarea mai intai. Contact: +373 68 487 322 / contact@ventprime.md.",
+      ).catch(() => {});
       return;
     }
 
-    const isPriceQuery = /pret|preț|cost|cat costa|cât costă|price|сколько|стоит|цен|тариф/i.test(cleaned);
+    const isPriceQuery =
+      /pret|preț|cost|cat costa|cât costă|price|сколько|стоит|цен|тариф/i.test(
+        cleaned,
+      );
 
     // Build candidate pool; for price questions, force-include chunks that contain orientative price lists
     const pool = [...candidates];
     const seenKeys = new Set(pool.map((c) => c.source + "::" + c.chunk_index));
-    let priceChunks: { source: string; chunk_index: number; content: string; score: number }[] = [];
+    let priceChunks: {
+      source: string;
+      chunk_index: number;
+      content: string;
+      score: number;
+    }[] = [];
     if (isPriceQuery) {
-      const rows = await db.selectFrom("documents").select(["source", "chunk_index", "content"]).execute();
+      const rows = await db
+        .selectFrom("documents")
+        .select(["source", "chunk_index", "content"])
+        .execute();
       priceChunks = rows
-        .filter((r) => /prețuri|preturi|prices|цены|indicative|ориентировоч/i.test(r.content))
-        .filter((r) => (["ro", "ru", "en"].includes(language) ? r.source.includes(`/${language}/`) : true))
-        .map((r) => ({ source: r.source, chunk_index: r.chunk_index, content: r.content, score: 0 }));
+        .filter((r) =>
+          /prețuri|preturi|prices|цены|indicative|ориентировоч/i.test(
+            r.content,
+          ),
+        )
+        .filter((r) =>
+          ["ro", "ru", "en"].includes(language)
+            ? r.source.includes(`/${language}/`)
+            : true,
+        )
+        .map((r) => ({
+          source: r.source,
+          chunk_index: r.chunk_index,
+          content: r.content,
+          score: 0,
+        }));
       for (const pc of priceChunks) {
         const key = pc.source + "::" + pc.chunk_index;
         if (!seenKeys.has(key)) {
@@ -112,15 +167,24 @@ async function processMessengerBuffer(psid: string): Promise<void> {
       }
     }
 
-    const reranked = await rerank(cleaned, pool.map((c) => c.content), 5);
-    let topChunks = reranked.length > 0
-      ? reranked.map((r) => pool[r.index] ?? pool[0])
-      : pool.slice(0, 5);
+    const reranked = await rerank(
+      cleaned,
+      pool.map((c) => c.content),
+      5,
+    );
+    let topChunks =
+      reranked.length > 0
+        ? reranked.map((r) => pool[r.index] ?? pool[0])
+        : pool.slice(0, 5);
 
     // Ensure at least one price-list chunk survives in context for price questions
     if (isPriceQuery && priceChunks.length > 0) {
       for (const pc of priceChunks.slice(0, 1)) {
-        if (!topChunks.some((c) => c.source === pc.source && c.chunk_index === pc.chunk_index)) {
+        if (
+          !topChunks.some(
+            (c) => c.source === pc.source && c.chunk_index === pc.chunk_index,
+          )
+        ) {
           if (topChunks.length >= 5) topChunks = topChunks.slice(0, 4);
           topChunks.push(pc);
         }
@@ -139,13 +203,23 @@ async function processMessengerBuffer(psid: string): Promise<void> {
     topChunks = uniq;
 
     const context = topChunks
-      .map((ch, i) => `[#${i + 1} ${ch.source} score=${(ch.score ?? 0).toFixed(3)}]\n${ch.content.slice(0, 1200)}`)
+      .map(
+        (ch, i) =>
+          `[#${i + 1} ${ch.source} score=${(ch.score ?? 0).toFixed(3)}]\n${ch.content.slice(0, 1200)}`,
+      )
       .join("\n\n---\n\n");
 
     const customerLine = customerName ? `Customer name: ${customerName}` : "";
     const systemContent = [
-      { type: "text" as const, text: buildSystemRules(language), cache_control: { type: "ephemeral" as const } },
-      { type: "text" as const, text: `<context>\n${context}\n</context>${customerLine ? `\n\n${customerLine}` : ""}` },
+      {
+        type: "text" as const,
+        text: buildSystemRules(language),
+        cache_control: { type: "ephemeral" as const },
+      },
+      {
+        type: "text" as const,
+        text: `<context>\n${context}\n</context>${customerLine ? `\n\n${customerLine}` : ""}`,
+      },
     ];
 
     const messages: ChatMessage[] = [
@@ -158,7 +232,11 @@ async function processMessengerBuffer(psid: string): Promise<void> {
     if (safeReply && !/[.?!:]\s*$/.test(safeReply.trim())) {
       try {
         const cont = await chatComplete([
-          { role: "system", content: "Continue and finish the sentence. Do not repeat. Keep it short." },
+          {
+            role: "system",
+            content:
+              "Continue and finish the sentence. Do not repeat. Keep it short.",
+          },
           { role: "user", content: safeReply },
         ]);
         if (cont) safeReply = (safeReply + " " + cont.trim()).slice(0, 500);
@@ -169,14 +247,24 @@ async function processMessengerBuffer(psid: string): Promise<void> {
       safeReply = fallbackMessage(fbLang);
     }
   } catch (err) {
-    console.error("handleMessengerEvent root-level error (omitting reply):", err);
+    console.error(
+      "handleMessengerEvent root-level error (omitting reply):",
+      err,
+    );
     return;
   }
 
   await appendMessage(sessionId, "user", combined, null);
-  await appendMessage(sessionId, "assistant", safeReply, process.env.CHAT_MODEL || null);
+  await appendMessage(
+    sessionId,
+    "assistant",
+    safeReply,
+    process.env.CHAT_MODEL || null,
+  );
 
   const normalizedReply = normalizeContactLinks(safeReply);
+  // Log the assistant response sent back to the user
+  console.log("[Assistant] response:\n" + normalizedReply);
   try {
     await sendTextMessage(psid, normalizedReply);
     if (hasContactHint(safeReply)) {
@@ -211,12 +299,18 @@ async function handleMessengerEvent(ev: MessengerEvent): Promise<void> {
 
     const text = ev.message?.text?.trim();
     if (!text) {
-      await sendTextMessage(psid, "I can only help with text messages for now. Please send your question as text.");
+      await sendTextMessage(
+        psid,
+        "I can only help with text messages for now. Please send your question as text.",
+      );
       return;
     }
     const cleaned = text.replace(/[\u0000-\u001F\u007F]/g, "").trim();
     if (!cleaned || cleaned.length > 2000) {
-      await sendTextMessage(psid, "Please send a message between 1 and 2000 characters.");
+      await sendTextMessage(
+        psid,
+        "Please send a message between 1 and 2000 characters.",
+      );
       return;
     }
 
@@ -230,7 +324,9 @@ async function handleMessengerEvent(ev: MessengerEvent): Promise<void> {
     if (buf.timer) clearTimeout(buf.timer);
     const delay = 5000 + Math.floor(Math.random() * 3000);
     buf.timer = setTimeout(() => {
-      processMessengerBuffer(psid).catch((e) => console.error("processMessengerBuffer failed:", e));
+      processMessengerBuffer(psid).catch((e) =>
+        console.error("processMessengerBuffer failed:", e),
+      );
     }, delay);
   } catch (err) {
     console.error("handleMessengerEvent error:", err);
@@ -265,11 +361,38 @@ app.post("/webhook/meta", async (c) => {
   } catch {
     return c.text("Bad JSON", 400);
   }
+  const eventsForRouting = extractEvents(payload);
+  const localTestPsid = process.env.LOCAL_TEST_PSID || "29257894463863561";
+  const hasLocalTester = eventsForRouting.some((ev) => ev.sender?.id === localTestPsid);
+  const isDev = process.env.NODE_ENV === "development";
+  const localUrl = process.env.LOCAL_WEBHOOK_URL;
+
+  // In production, route local-tester PSID to local environment instead of processing here
+  if (!isDev && hasLocalTester && localUrl) {
+    console.log("[Meta] forwarding local-tester payload to local:", localUrl);
+    void fetch(localUrl, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        ...(signature ? { "X-Hub-Signature-256": signature } : {}),
+      },
+      body: raw,
+    }).catch((err) => console.error("forward to local failed:", err));
+    return c.text("EVENT_RECEIVED", 200);
+  }
+
+  // Log the original payload exactly as received from Meta
+  console.log(
+    "[Meta] original payload received from Meta:\n" +
+      JSON.stringify(payload, null, 2),
+  );
   const events = extractEvents(payload);
   for (const ev of events) logEvent(ev);
   // Process replies asynchronously so Meta gets a fast 200 OK
   for (const ev of events) {
-    void handleMessengerEvent(ev).catch((err) => console.error("messenger handler failed:", err));
+    void handleMessengerEvent(ev).catch((err) =>
+      console.error("messenger handler failed:", err),
+    );
   }
   return c.text("EVENT_RECEIVED", 200);
 });
@@ -292,10 +415,36 @@ app.post("/webhooks", async (c) => {
   } catch {
     return c.text("Bad JSON", 400);
   }
+  const eventsForRouting = extractEvents(payload);
+  const localTestPsid = process.env.LOCAL_TEST_PSID || "29257894463863561";
+  const hasLocalTester = eventsForRouting.some((ev) => ev.sender?.id === localTestPsid);
+  const isDev = process.env.NODE_ENV === "development";
+  const localUrl = process.env.LOCAL_WEBHOOK_URL;
+
+  if (!isDev && hasLocalTester && localUrl) {
+    console.log("[Meta] forwarding local-tester payload to local:", localUrl);
+    void fetch(localUrl, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        ...(signature ? { "X-Hub-Signature-256": signature } : {}),
+      },
+      body: raw,
+    }).catch((err) => console.error("forward to local failed:", err));
+    return c.text("EVENT_RECEIVED", 200);
+  }
+
+  // Log the original payload exactly as received from Meta
+  console.log(
+    "[Meta] original payload received from Meta:\n" +
+      JSON.stringify(payload, null, 2),
+  );
   const events = extractEvents(payload);
   for (const ev of events) logEvent(ev);
   for (const ev of events) {
-    void handleMessengerEvent(ev).catch((err) => console.error("messenger handler failed:", err));
+    void handleMessengerEvent(ev).catch((err) =>
+      console.error("messenger handler failed:", err),
+    );
   }
   return c.text("EVENT_RECEIVED", 200);
 });
@@ -303,20 +452,4 @@ app.post("/webhooks", async (c) => {
 // Enable foreign keys (best effort) for cascade deletes
 sql`PRAGMA foreign_keys = ON`.execute(db).catch(() => {});
 
-const server = serve(
-  { fetch: app.fetch, port: 3000 },
-  (info) => {
-    console.log(`Server is running on http://localhost:${info.port}`);
-  },
-);
-
-const shutdown = async () => {
-  try {
-    await closeDb();
-  } catch {}
-  server.close(() => process.exit(0));
-  // Fallback in case close hangs
-  setTimeout(() => process.exit(0), 3000);
-};
-process.on("SIGTERM", shutdown);
-process.on("SIGINT", shutdown);
+export default app;
