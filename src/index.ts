@@ -363,14 +363,23 @@ app.post("/webhook/meta", async (c) => {
   }
   const eventsForRouting = extractEvents(payload);
   const localTestPsid = process.env.LOCAL_TEST_PSID || "29257894463863561";
-  const hasLocalTester = eventsForRouting.some((ev) => ev.sender?.id === localTestPsid);
+  const hasLocalTester = eventsForRouting.some(
+    (ev) => ev.sender?.id === localTestPsid,
+  );
   const isDev = process.env.NODE_ENV === "development";
   const localUrl = process.env.LOCAL_WEBHOOK_URL;
+  const execCtx = (() => {
+    try {
+      return (c as any).executionCtx;
+    } catch {
+      return undefined;
+    }
+  })();
 
   // In production, route local-tester PSID to local environment instead of processing here
   if (!isDev && hasLocalTester && localUrl) {
     console.log("[Meta] forwarding local-tester payload to local:", localUrl);
-    void fetch(localUrl, {
+    const forwardPromise = fetch(localUrl, {
       method: "POST",
       headers: {
         "Content-Type": "application/json",
@@ -378,7 +387,14 @@ app.post("/webhook/meta", async (c) => {
       },
       body: raw,
     }).catch((err) => console.error("forward to local failed:", err));
+    if (execCtx?.waitUntil) execCtx.waitUntil(forwardPromise);
+    else void forwardPromise;
     return c.text("EVENT_RECEIVED", 200);
+  }
+  if (!isDev && hasLocalTester && !localUrl) {
+    console.log(
+      "[Meta] local-tester PSID present but LOCAL_WEBHOOK_URL is missing; cannot forward to local",
+    );
   }
 
   // Log the original payload exactly as received from Meta
@@ -389,11 +405,17 @@ app.post("/webhook/meta", async (c) => {
   const events = extractEvents(payload);
   for (const ev of events) logEvent(ev);
   // Process replies asynchronously so Meta gets a fast 200 OK
-  for (const ev of events) {
-    void handleMessengerEvent(ev).catch((err) =>
-      console.error("messenger handler failed:", err),
-    );
-  }
+  const processPromise = (async () => {
+    for (const ev of events) {
+      try {
+        await handleMessengerEvent(ev);
+      } catch (err) {
+        console.error("messenger handler failed:", err);
+      }
+    }
+  })();
+  if (execCtx?.waitUntil) execCtx.waitUntil(processPromise);
+  else void processPromise;
   return c.text("EVENT_RECEIVED", 200);
 });
 
@@ -417,13 +439,22 @@ app.post("/webhooks", async (c) => {
   }
   const eventsForRouting = extractEvents(payload);
   const localTestPsid = process.env.LOCAL_TEST_PSID || "29257894463863561";
-  const hasLocalTester = eventsForRouting.some((ev) => ev.sender?.id === localTestPsid);
+  const hasLocalTester = eventsForRouting.some(
+    (ev) => ev.sender?.id === localTestPsid,
+  );
   const isDev = process.env.NODE_ENV === "development";
   const localUrl = process.env.LOCAL_WEBHOOK_URL;
+  const execCtx = (() => {
+    try {
+      return (c as any).executionCtx;
+    } catch {
+      return undefined;
+    }
+  })();
 
   if (!isDev && hasLocalTester && localUrl) {
     console.log("[Meta] forwarding local-tester payload to local:", localUrl);
-    void fetch(localUrl, {
+    const forwardPromise = fetch(localUrl, {
       method: "POST",
       headers: {
         "Content-Type": "application/json",
@@ -431,7 +462,14 @@ app.post("/webhooks", async (c) => {
       },
       body: raw,
     }).catch((err) => console.error("forward to local failed:", err));
+    if (execCtx?.waitUntil) execCtx.waitUntil(forwardPromise);
+    else void forwardPromise;
     return c.text("EVENT_RECEIVED", 200);
+  }
+  if (!isDev && hasLocalTester && !localUrl) {
+    console.log(
+      "[Meta] local-tester PSID present but LOCAL_WEBHOOK_URL is missing; cannot forward to local",
+    );
   }
 
   // Log the original payload exactly as received from Meta
@@ -441,11 +479,17 @@ app.post("/webhooks", async (c) => {
   );
   const events = extractEvents(payload);
   for (const ev of events) logEvent(ev);
-  for (const ev of events) {
-    void handleMessengerEvent(ev).catch((err) =>
-      console.error("messenger handler failed:", err),
-    );
-  }
+  const processPromise = (async () => {
+    for (const ev of events) {
+      try {
+        await handleMessengerEvent(ev);
+      } catch (err) {
+        console.error("messenger handler failed:", err);
+      }
+    }
+  })();
+  if (execCtx?.waitUntil) execCtx.waitUntil(processPromise);
+  else void processPromise;
   return c.text("EVENT_RECEIVED", 200);
 });
 
