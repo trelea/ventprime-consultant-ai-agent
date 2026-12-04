@@ -71,18 +71,34 @@ app.post("/index", async (c) => {
 
 const PAGE_ID = process.env.META_PAGE_ID || "";
 
+interface MsgBuffer {
+  texts: string[];
+  timer: ReturnType<typeof setTimeout> | null;
+  done: Promise<void>;
+  resolveDone: () => void;
+}
+
+function createMsgBuffer(): MsgBuffer {
+  let resolveDone!: () => void;
+  const done = new Promise<void>((resolve) => {
+    resolveDone = resolve;
+  });
+  return { texts: [], timer: null, done, resolveDone };
+}
+
 // Debounce buffer per PSID: collect rapid messages, then reply once
-const msgBuffers = new Map<
-  string,
-  { texts: string[]; timer: ReturnType<typeof setTimeout> }
->();
+const msgBuffers = new Map<string, MsgBuffer>();
 
 async function processMessengerBuffer(psid: string): Promise<void> {
   const buf = msgBuffers.get(psid);
   if (!buf) return;
   msgBuffers.delete(psid);
-  const combined = buf.texts.join(" ").trim();
-  if (!combined) return;
+  try {
+    const combined = buf.texts.join(" ").trim();
+    if (!combined) {
+      buf.resolveDone();
+      return;
+    }
 
   void sendMarkSeen(psid);
   void sendTypingOn(psid);
@@ -277,6 +293,11 @@ async function processMessengerBuffer(psid: string): Promise<void> {
   } catch (sendErr) {
     console.error("messenger send failed (omitting retry):", sendErr);
   }
+  } catch (err) {
+    console.error("processMessengerBuffer failed:", err);
+  } finally {
+    buf.resolveDone();
+  }
 }
 
 async function handleMessengerEvent(ev: MessengerEvent): Promise<void> {
@@ -317,19 +338,31 @@ async function handleMessengerEvent(ev: MessengerEvent): Promise<void> {
     // Buffer message and reset debounce timer (5-8s, humanized)
     let buf = msgBuffers.get(psid);
     if (!buf) {
-      buf = { texts: [], timer: null as any };
+      buf = createMsgBuffer();
       msgBuffers.set(psid, buf);
+    } else {
+      if (buf.timer) clearTimeout(buf.timer);
+      buf.resolveDone();
+      let resolveDone!: () => void;
+      const done = new Promise<void>((resolve) => {
+        resolveDone = resolve;
+      });
+      buf.done = done;
+      buf.resolveDone = resolveDone;
     }
-    buf.texts.push(cleaned);
-    if (buf.timer) clearTimeout(buf.timer);
+    const b = buf as MsgBuffer;
+    b.texts.push(cleaned);
+    if (b.timer) clearTimeout(b.timer);
     const delay = 5000 + Math.floor(Math.random() * 3000);
-    buf.timer = setTimeout(() => {
+    b.timer = setTimeout(() => {
       processMessengerBuffer(psid).catch((e) =>
         console.error("processMessengerBuffer failed:", e),
       );
     }, delay);
+    return b.done;
   } catch (err) {
     console.error("handleMessengerEvent error:", err);
+    return;
   }
 }
 
