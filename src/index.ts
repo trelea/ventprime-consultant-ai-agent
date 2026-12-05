@@ -29,7 +29,15 @@ import {
   sendTypingOn,
   sendMediaAttachment,
   getMessengerUserName,
+  maskPsid,
 } from "./lib/messengerSend.js";
+
+function errInfo(err: unknown): Record<string, unknown> {
+  if (err instanceof Error) {
+    return { name: err.name, message: err.message, stack: err.stack };
+  }
+  return { message: String(err) };
+}
 import { getMediaCandidates } from "./lib/media.js";
 import { decideMediaSend } from "./lib/mediaDecision.js";
 import { rerank } from "./lib/rerank.js";
@@ -97,11 +105,20 @@ const sentMediaGroups = new Map<string, Set<number>>();
 
 async function processMessengerBuffer(psid: string): Promise<void> {
   const buf = msgBuffers.get(psid);
-  if (!buf) return;
+  if (!buf) {
+    console.warn("[Messenger] processMessengerBuffer: no buffer found", { psid: maskPsid(psid) });
+    return;
+  }
   msgBuffers.delete(psid);
+  console.log("[Messenger] processMessengerBuffer start", {
+    psid: maskPsid(psid),
+    textCount: buf.texts.length,
+    totalChars: buf.texts.reduce((n, t) => n + t.length, 0),
+  });
   try {
     const combined = buf.texts.join(" ").trim();
     if (!combined) {
+      console.warn("[Messenger] processMessengerBuffer: empty combined text", { psid: maskPsid(psid) });
       buf.resolveDone();
       return;
     }
@@ -111,6 +128,10 @@ async function processMessengerBuffer(psid: string): Promise<void> {
 
   const cleaned = combined.replace(/[\u0000-\u001F\u007F]/g, "").trim();
   if (!cleaned || cleaned.length > 4000) {
+    console.warn("[Messenger] processMessengerBuffer: invalid cleaned text length", {
+      psid: maskPsid(psid),
+      cleanedLen: cleaned.length,
+    });
     await sendTextMessage(psid, "Te rog trimite un mesaj mai scurt.");
     return;
   }
@@ -406,15 +427,30 @@ async function processMessengerBuffer(psid: string): Promise<void> {
   const normalizedReply = normalizeContactLinks(safeReply);
   // Log the assistant response sent back to the user
   console.log("[Assistant] response:\n" + normalizedReply);
+  console.log("[Messenger] reply prepared", {
+    psid: maskPsid(psid),
+    sessionId,
+    language,
+    replyLen: normalizedReply.length,
+    approvedMediaCount: approvedMedia.length,
+  });
   try {
     await sendTextMessage(psid, normalizedReply);
+    console.log("[Messenger] primary text reply sent", { psid: maskPsid(psid), sessionId });
 
     const shouldSendMedia = approvedMedia.length > 0;
 
     if (shouldSendMedia) {
       void sendTypingOn(psid);
       const sent = sentMediaGroups.get(sessionId) ?? new Set<number>();
-      const dbSessionId = await getOrCreateSession(sessionId, customerName).catch(() => null);
+      const dbSessionId = await getOrCreateSession(sessionId, customerName).catch((e) => {
+        console.error("[Messenger] getOrCreateSession failed before media tracking", {
+          psid: maskPsid(psid),
+          sessionId,
+          ...errInfo(e),
+        });
+        return null;
+      });
 
       for (const candidate of approvedMedia) {
         let sentAny = false;
@@ -423,7 +459,15 @@ async function processMessengerBuffer(psid: string): Promise<void> {
             await sendMediaAttachment(psid, m.media_type, m.public_url);
             sentAny = true;
           } catch (e) {
-            console.error("media send failed:", e);
+            console.error("[Messenger] media send failed", {
+              psid: maskPsid(psid),
+              sessionId,
+              groupId: candidate.group_id,
+              assetId: m.id,
+              mediaType: m.media_type,
+              url: m.public_url,
+              ...errInfo(e),
+            });
           }
         }
         if (sentAny) {
@@ -443,7 +487,12 @@ async function processMessengerBuffer(psid: string): Promise<void> {
                 })
                 .execute();
             } catch (e) {
-              console.error("media send tracking failed:", e);
+              console.error("[Messenger] media send tracking failed", {
+                psid: maskPsid(psid),
+                sessionId,
+                groupId: candidate.group_id,
+                ...errInfo(e),
+              });
             }
           }
         }
@@ -452,32 +501,64 @@ async function processMessengerBuffer(psid: string): Promise<void> {
 
     if (hasContactHint(safeReply)) {
       const labels = contactButtonLabels(language);
+      console.log("[Messenger] sending contact buttons", { psid: maskPsid(psid), sessionId, language });
       await sendButtonMessage(psid, labels.text, [
         { type: "phone_number", title: labels.call, payload: "+37368487322" },
         { type: "web_url", title: labels.site, url: "https://ventprime.md" },
-      ]).catch((e) => console.error("button send failed:", e));
+      ]).catch((e) => console.error("[Messenger] button send failed", {
+        psid: maskPsid(psid),
+        sessionId,
+        ...errInfo(e),
+      }));
     }
   } catch (sendErr) {
-    console.error("messenger send failed (omitting retry):", sendErr);
+    console.error("[Messenger] sendTextMessage failed (omitting retry)", {
+      psid: maskPsid(psid),
+      sessionId,
+      ...errInfo(sendErr),
+    });
   }
   } catch (err) {
-    console.error("processMessengerBuffer failed:", err);
+    console.error("[Messenger] processMessengerBuffer failed", {
+      psid: maskPsid(psid),
+      ...errInfo(err),
+    });
   } finally {
+    console.log("[Messenger] processMessengerBuffer done", { psid: maskPsid(psid) });
     buf.resolveDone();
   }
 }
 
 async function handleMessengerEvent(ev: MessengerEvent): Promise<void> {
+  const psid = ev.sender?.id;
+  const mid = ev.message?.mid;
+  const meta = {
+    psid: maskPsid(psid),
+    mid: mid ?? null,
+    isEcho: !!ev.message?.is_echo,
+    hasText: !!ev.message?.text,
+    textLen: ev.message?.text?.trim().length ?? 0,
+  };
   try {
-    if (ev.message?.is_echo) return;
-    if (ev.sender?.id && ev.sender.id === PAGE_ID) return;
+    if (ev.message?.is_echo) {
+      console.log("[Messenger] skip echo event", meta);
+      return;
+    }
+    if (ev.sender?.id && ev.sender.id === PAGE_ID) {
+      console.log("[Messenger] skip page-self event", meta);
+      return;
+    }
 
-    const psid = ev.sender?.id;
-    if (!psid) return;
+    if (!psid) {
+      console.warn("[Messenger] skip event without sender psid", meta);
+      return;
+    }
 
-    const mid = ev.message?.mid;
     if (mid) {
-      if (processedMids.has(mid)) return;
+      if (processedMids.has(mid)) {
+        console.log("[Messenger] skip duplicate mid", meta);
+        return;
+      }
       processedMids.add(mid);
       if (processedMids.size > 5000) {
         const first = processedMids.values().next().value;
@@ -487,6 +568,7 @@ async function handleMessengerEvent(ev: MessengerEvent): Promise<void> {
 
     const text = ev.message?.text?.trim();
     if (!text) {
+      console.log("[Messenger] non-text message received", meta);
       await sendTextMessage(
         psid,
         "I can only help with text messages for now. Please send your question as text.",
@@ -495,6 +577,7 @@ async function handleMessengerEvent(ev: MessengerEvent): Promise<void> {
     }
     const cleaned = text.replace(/[\u0000-\u001F\u007F]/g, "").trim();
     if (!cleaned || cleaned.length > 2000) {
+      console.warn("[Messenger] invalid text length", { ...meta, cleanedLen: cleaned.length });
       await sendTextMessage(
         psid,
         "Please send a message between 1 and 2000 characters.",
@@ -509,6 +592,10 @@ async function handleMessengerEvent(ev: MessengerEvent): Promise<void> {
       msgBuffers.set(psid, buf);
     } else {
       if (buf.timer) clearTimeout(buf.timer);
+      console.log("[Messenger] debounce reset, replacing pending buffer", {
+        ...meta,
+        bufferedBefore: buf.texts.length,
+      });
       buf.resolveDone();
       let resolveDone!: () => void;
       const done = new Promise<void>((resolve) => {
@@ -521,14 +608,23 @@ async function handleMessengerEvent(ev: MessengerEvent): Promise<void> {
     b.texts.push(cleaned);
     if (b.timer) clearTimeout(b.timer);
     const delay = 5000 + Math.floor(Math.random() * 3000);
+    console.log("[Messenger] buffered message", {
+      ...meta,
+      bufferedCount: b.texts.length,
+      delayMs: delay,
+    });
     b.timer = setTimeout(() => {
+      console.log("[Messenger] debounce timer fired", { psid: maskPsid(psid), bufferedCount: b.texts.length });
       processMessengerBuffer(psid).catch((e) =>
-        console.error("processMessengerBuffer failed:", e),
+        console.error("[Messenger] processMessengerBuffer unhandled error", {
+          psid: maskPsid(psid),
+          ...errInfo(e),
+        }),
       );
     }, delay);
     return b.done;
   } catch (err) {
-    console.error("handleMessengerEvent error:", err);
+    console.error("[Messenger] handleMessengerEvent error", { ...meta, ...errInfo(err) });
     return;
   }
 }
@@ -553,12 +649,14 @@ app.post("/webhook/meta", async (c) => {
   const signature = c.req.header("x-hub-signature-256");
   const secret = process.env.META_APP_SECRET || "";
   if (secret && !verifySignature(raw, signature, secret)) {
+    console.warn("[Meta] invalid signature", { hasSignature: !!signature, rawLen: raw.length });
     return c.text("Invalid signature", 403);
   }
   let payload: unknown;
   try {
     payload = JSON.parse(raw);
   } catch {
+    console.warn("[Meta] bad JSON payload", { rawLen: raw.length });
     return c.text("Bad JSON", 400);
   }
   const eventsForRouting = extractEvents(payload);
@@ -576,9 +674,23 @@ app.post("/webhook/meta", async (c) => {
     }
   })();
 
+  console.log("[Meta] webhook received", {
+    path: "/webhook/meta",
+    eventCount: eventsForRouting.length,
+    hasLocalTester,
+    isDev,
+    localWebhookConfigured: !!localUrl,
+    senderIds: eventsForRouting.map((ev) => maskPsid(ev.sender?.id)),
+    mids: eventsForRouting.map((ev) => ev.message?.mid ?? null),
+  });
+
   // In production, route local-tester PSID to local environment instead of processing here
   if (!isDev && hasLocalTester && localUrl) {
-    console.log("[Meta] forwarding local-tester payload to local:", localUrl);
+    console.log("[Meta] forwarding local-tester payload to local", {
+      url: localUrl,
+      senderIds: eventsForRouting.map((ev) => maskPsid(ev.sender?.id)),
+      localTestPsid: maskPsid(localTestPsid),
+    });
     const forwardPromise = fetch(localUrl, {
       method: "POST",
       headers: {
@@ -586,14 +698,32 @@ app.post("/webhook/meta", async (c) => {
         ...(signature ? { "X-Hub-Signature-256": signature } : {}),
       },
       body: raw,
-    }).catch((err) => console.error("forward to local failed:", err));
+    })
+      .then(async (res) => {
+        const body = await res.text().catch(() => "");
+        console.log("[Meta] forward local-tester result", {
+          url: localUrl,
+          status: res.status,
+          ok: res.ok,
+          body: body.slice(0, 1000),
+        });
+        if (!res.ok) {
+          console.error("[Meta] forward local-tester non-2xx", {
+            url: localUrl,
+            status: res.status,
+            body: body.slice(0, 1000),
+          });
+        }
+      })
+      .catch((err) => console.error("[Meta] forward local-tester failed", { url: localUrl, ...errInfo(err) }));
     if (execCtx?.waitUntil) execCtx.waitUntil(forwardPromise);
     else void forwardPromise;
     return c.text("EVENT_RECEIVED", 200);
   }
   if (!isDev && hasLocalTester && !localUrl) {
-    console.log(
+    console.error(
       "[Meta] local-tester PSID present but LOCAL_WEBHOOK_URL is missing; cannot forward to local",
+      { senderIds: eventsForRouting.map((ev) => maskPsid(ev.sender?.id)), localTestPsid: maskPsid(localTestPsid) },
     );
   }
 
@@ -610,7 +740,7 @@ app.post("/webhook/meta", async (c) => {
       try {
         await handleMessengerEvent(ev);
       } catch (err) {
-        console.error("messenger handler failed:", err);
+        console.error("[Messenger] messenger handler failed", { ...errInfo(err), mid: ev.message?.mid ?? null, psid: maskPsid(ev.sender?.id) });
       }
     }
   })();
@@ -629,12 +759,14 @@ app.post("/webhooks", async (c) => {
   const signature = c.req.header("x-hub-signature-256");
   const secret = process.env.META_APP_SECRET || "";
   if (secret && !verifySignature(raw, signature, secret)) {
+    console.warn("[Meta] invalid signature", { hasSignature: !!signature, rawLen: raw.length, path: "/webhooks" });
     return c.text("Invalid signature", 403);
   }
   let payload: unknown;
   try {
     payload = JSON.parse(raw);
   } catch {
+    console.warn("[Meta] bad JSON payload", { rawLen: raw.length, path: "/webhooks" });
     return c.text("Bad JSON", 400);
   }
   const eventsForRouting = extractEvents(payload);
@@ -652,8 +784,22 @@ app.post("/webhooks", async (c) => {
     }
   })();
 
+  console.log("[Meta] webhook received", {
+    path: "/webhooks",
+    eventCount: eventsForRouting.length,
+    hasLocalTester,
+    isDev,
+    localWebhookConfigured: !!localUrl,
+    senderIds: eventsForRouting.map((ev) => maskPsid(ev.sender?.id)),
+    mids: eventsForRouting.map((ev) => ev.message?.mid ?? null),
+  });
+
   if (!isDev && hasLocalTester && localUrl) {
-    console.log("[Meta] forwarding local-tester payload to local:", localUrl);
+    console.log("[Meta] forwarding local-tester payload to local", {
+      url: localUrl,
+      senderIds: eventsForRouting.map((ev) => maskPsid(ev.sender?.id)),
+      localTestPsid: maskPsid(localTestPsid),
+    });
     const forwardPromise = fetch(localUrl, {
       method: "POST",
       headers: {
@@ -661,14 +807,32 @@ app.post("/webhooks", async (c) => {
         ...(signature ? { "X-Hub-Signature-256": signature } : {}),
       },
       body: raw,
-    }).catch((err) => console.error("forward to local failed:", err));
+    })
+      .then(async (res) => {
+        const body = await res.text().catch(() => "");
+        console.log("[Meta] forward local-tester result", {
+          url: localUrl,
+          status: res.status,
+          ok: res.ok,
+          body: body.slice(0, 1000),
+        });
+        if (!res.ok) {
+          console.error("[Meta] forward local-tester non-2xx", {
+            url: localUrl,
+            status: res.status,
+            body: body.slice(0, 1000),
+          });
+        }
+      })
+      .catch((err) => console.error("[Meta] forward local-tester failed", { url: localUrl, ...errInfo(err) }));
     if (execCtx?.waitUntil) execCtx.waitUntil(forwardPromise);
     else void forwardPromise;
     return c.text("EVENT_RECEIVED", 200);
   }
   if (!isDev && hasLocalTester && !localUrl) {
-    console.log(
+    console.error(
       "[Meta] local-tester PSID present but LOCAL_WEBHOOK_URL is missing; cannot forward to local",
+      { senderIds: eventsForRouting.map((ev) => maskPsid(ev.sender?.id)), localTestPsid: maskPsid(localTestPsid) },
     );
   }
 
@@ -684,7 +848,7 @@ app.post("/webhooks", async (c) => {
       try {
         await handleMessengerEvent(ev);
       } catch (err) {
-        console.error("messenger handler failed:", err);
+        console.error("[Messenger] messenger handler failed", { ...errInfo(err), mid: ev.message?.mid ?? null, psid: maskPsid(ev.sender?.id) });
       }
     }
   })();

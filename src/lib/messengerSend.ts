@@ -6,23 +6,59 @@ const VERSION = process.env.META_GRAPH_API_VERSION || "v27.0";
 
 const userNameCache = new Map<string, string>();
 
+export function maskPsid(psid: string | undefined | null): string {
+  if (!psid) return "(none)";
+  if (psid.length <= 6) return "***";
+  return `${psid.slice(0, 2)}***${psid.slice(-4)}`;
+}
+
+function errInfo(err: unknown): Record<string, unknown> {
+  if (err instanceof Error) {
+    return { name: err.name, message: err.message, stack: err.stack };
+  }
+  return { message: String(err) };
+}
+
 export async function getMessengerUserName(
   psid: string,
 ): Promise<string | null> {
   if (userNameCache.has(psid)) return userNameCache.get(psid)!;
-  if (!TOKEN) return null;
+  if (!TOKEN) {
+    console.warn("[Messenger] getMessengerUserName skipped: missing token", {
+      psid: maskPsid(psid),
+    });
+    return null;
+  }
   try {
-    const res = await fetch(
-      `https://graph.facebook.com/${VERSION}/${psid}?fields=name&access_token=${encodeURIComponent(TOKEN)}`,
-    );
-    if (!res.ok) return null;
+    const url = `https://graph.facebook.com/${VERSION}/${psid}?fields=name&access_token=${encodeURIComponent(TOKEN)}`;
+    const res = await fetch(url);
+    if (!res.ok) {
+      const body = await res.text().catch(() => "");
+      console.error("[Messenger] getMessengerUserName failed", {
+        psid: maskPsid(psid),
+        status: res.status,
+        body: body.slice(0, 1000),
+      });
+      return null;
+    }
     const json = (await res.json()) as { name?: string };
     if (json.name) {
       userNameCache.set(psid, json.name);
+      console.log("[Messenger] getMessengerUserName ok", {
+        psid: maskPsid(psid),
+        hasName: true,
+      });
       return json.name;
     }
+    console.log("[Messenger] getMessengerUserName ok but no name", {
+      psid: maskPsid(psid),
+    });
     return null;
-  } catch {
+  } catch (err) {
+    console.error("[Messenger] getMessengerUserName error", {
+      psid: maskPsid(psid),
+      ...errInfo(err),
+    });
     return null;
   }
 }
@@ -31,15 +67,44 @@ async function sendAction(
   psid: string,
   action: "mark_seen" | "typing_on" | "typing_off",
 ): Promise<void> {
-  if (!TOKEN) return;
-  await fetch(`https://graph.facebook.com/${VERSION}/me/messages`, {
-    method: "POST",
-    headers: {
-      "Content-Type": "application/json",
-      Authorization: `Bearer ${TOKEN}`,
-    },
-    body: JSON.stringify({ recipient: { id: psid }, sender_action: action }),
-  }).catch(() => {});
+  if (!TOKEN) {
+    console.warn("[Messenger] sendAction skipped: missing token", {
+      psid: maskPsid(psid),
+      action,
+    });
+    return;
+  }
+  try {
+    const res = await fetch(`https://graph.facebook.com/${VERSION}/me/messages`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${TOKEN}`,
+      },
+      body: JSON.stringify({ recipient: { id: psid }, sender_action: action }),
+    });
+    if (!res.ok) {
+      const body = await res.text().catch(() => "");
+      console.error("[Messenger] sendAction failed", {
+        psid: maskPsid(psid),
+        action,
+        status: res.status,
+        body: body.slice(0, 1000),
+      });
+      return;
+    }
+    console.log("[Messenger] sendAction ok", {
+      psid: maskPsid(psid),
+      action,
+      status: res.status,
+    });
+  } catch (err) {
+    console.error("[Messenger] sendAction error", {
+      psid: maskPsid(psid),
+      action,
+      ...errInfo(err),
+    });
+  }
 }
 
 export async function sendMarkSeen(psid: string): Promise<void> {
@@ -58,6 +123,10 @@ export async function sendTextMessage(
     throw new Error(
       "META_PAGE_ACCESS_TOKEN (or VENTPRIME_SYSTEM_USER_TOKEN) is not set",
     );
+  console.log("[Messenger] sendTextMessage start", {
+    psid: maskPsid(psid),
+    textLen: text.length,
+  });
   const res = await fetch(`https://graph.facebook.com/${VERSION}/me/messages`, {
     method: "POST",
     headers: {
@@ -71,9 +140,21 @@ export async function sendTextMessage(
     }),
   });
   if (!res.ok) {
-    const body = await res.text();
+    const body = await res.text().catch(() => "");
+    console.error("[Messenger] sendTextMessage failed", {
+      psid: maskPsid(psid),
+      status: res.status,
+      body: body.slice(0, 2000),
+      textLen: text.length,
+    });
     throw new Error(`Messenger send failed (${res.status}): ${body}`);
   }
+  const body = await res.text().catch(() => "");
+  console.log("[Messenger] sendTextMessage ok", {
+    psid: maskPsid(psid),
+    status: res.status,
+    body: body.slice(0, 500),
+  });
 }
 
 export interface Button {
@@ -97,6 +178,11 @@ export async function sendButtonMessage(
       ? { type: "phone_number", title: b.title, payload: b.payload }
       : { type: "web_url", title: b.title, url: b.url },
   );
+  console.log("[Messenger] sendButtonMessage start", {
+    psid: maskPsid(psid),
+    textLen: text.length,
+    buttons: btns.map((b) => ({ type: b.type, title: b.title })),
+  });
   const res = await fetch(`https://graph.facebook.com/${VERSION}/me/messages`, {
     method: "POST",
     headers: {
@@ -119,9 +205,20 @@ export async function sendButtonMessage(
     }),
   });
   if (!res.ok) {
-    const body = await res.text();
+    const body = await res.text().catch(() => "");
+    console.error("[Messenger] sendButtonMessage failed", {
+      psid: maskPsid(psid),
+      status: res.status,
+      body: body.slice(0, 2000),
+    });
     throw new Error(`Messenger button send failed (${res.status}): ${body}`);
   }
+  const body = await res.text().catch(() => "");
+  console.log("[Messenger] sendButtonMessage ok", {
+    psid: maskPsid(psid),
+    status: res.status,
+    body: body.slice(0, 500),
+  });
 }
 
 export async function sendMediaAttachment(
@@ -133,6 +230,11 @@ export async function sendMediaAttachment(
     throw new Error(
       "META_PAGE_ACCESS_TOKEN (or VENTPRIME_SYSTEM_USER_TOKEN) is not set",
     );
+  console.log("[Messenger] sendMediaAttachment start", {
+    psid: maskPsid(psid),
+    type,
+    url,
+  });
   const res = await fetch(`https://graph.facebook.com/${VERSION}/me/messages`, {
     method: "POST",
     headers: {
@@ -154,7 +256,22 @@ export async function sendMediaAttachment(
     }),
   });
   if (!res.ok) {
-    const body = await res.text();
+    const body = await res.text().catch(() => "");
+    console.error("[Messenger] sendMediaAttachment failed", {
+      psid: maskPsid(psid),
+      type,
+      url,
+      status: res.status,
+      body: body.slice(0, 2000),
+    });
     throw new Error(`Messenger media send failed (${res.status}): ${body}`);
   }
+  const body = await res.text().catch(() => "");
+  console.log("[Messenger] sendMediaAttachment ok", {
+    psid: maskPsid(psid),
+    type,
+    url,
+    status: res.status,
+    body: body.slice(0, 500),
+  });
 }
