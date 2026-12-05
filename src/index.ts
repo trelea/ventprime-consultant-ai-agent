@@ -7,7 +7,7 @@ import { retrieveTopK } from "./retrieval.js";
 import {
   buildSystemRules,
   LANG_NAMES,
-  detectLanguage,
+  detectLanguageSmart,
   contactButtonLabels,
 } from "./lib/prompts.js";
 import { db, closeDb } from "./db.js";
@@ -27,8 +27,11 @@ import {
   sendButtonMessage,
   sendMarkSeen,
   sendTypingOn,
+  sendMediaAttachment,
   getMessengerUserName,
 } from "./lib/messengerSend.js";
+import { getMediaCandidates } from "./lib/media.js";
+import { decideMediaSend } from "./lib/mediaDecision.js";
 import { rerank } from "./lib/rerank.js";
 import {
   loadThread,
@@ -89,6 +92,9 @@ function createMsgBuffer(): MsgBuffer {
 // Debounce buffer per PSID: collect rapid messages, then reply once
 const msgBuffers = new Map<string, MsgBuffer>();
 
+// Dedupe: avoid resending same media group in a session (best-effort, in-memory).
+const sentMediaGroups = new Map<string, Set<number>>();
+
 async function processMessengerBuffer(psid: string): Promise<void> {
   const buf = msgBuffers.get(psid);
   if (!buf) return;
@@ -109,7 +115,7 @@ async function processMessengerBuffer(psid: string): Promise<void> {
     return;
   }
 
-  let language = detectLanguage(cleaned);
+  let language = await detectLanguageSmart(cleaned);
   const sessionId = `messenger:${psid}`;
   const thread = await loadThread(sessionId, 6);
 
@@ -120,8 +126,100 @@ async function processMessengerBuffer(psid: string): Promise<void> {
   }
 
   let safeReply: string;
+  let approvedMedia: Array<{
+    group_id: number;
+    title: string;
+    reason: string;
+    score: number | null;
+    assets: { id: number; public_url: string; media_type: "image" | "video" }[];
+  }> = [];
+  let mediaDecisionCaption = "";
   try {
     const { embedding } = await embedText(cleaned);
+
+    // Retrieve candidate media (data only). LLM decides whether/what to send.
+    try {
+      const mediaCandidates = await getMediaCandidates({
+        queryEmbedding: embedding,
+        language,
+        maxGroups: 4,
+        maxAssetsPerGroup: 2,
+      });
+
+      const sent = sentMediaGroups.get(sessionId) ?? new Set<number>();
+      try {
+        const sentRows = await db
+          .selectFrom("chat_session_media_sends")
+          .innerJoin("chat_sessions", "chat_sessions.id", "chat_session_media_sends.session_id")
+          .select("chat_session_media_sends.group_id")
+          .where("chat_sessions.session_key", "=", sessionId)
+          .execute();
+        for (const r of sentRows) sent.add(r.group_id);
+      } catch {}
+
+      const unsentCandidates = mediaCandidates.filter((c) => !sent.has(c.group_id));
+
+      const recentMedia: Array<{ title: string; reason: string | null }> = [];
+      try {
+        const rows = await db
+          .selectFrom("chat_session_media_sends")
+          .innerJoin("chat_sessions", "chat_sessions.id", "chat_session_media_sends.session_id")
+          .select(["chat_session_media_sends.title", "chat_session_media_sends.reason"])
+          .where("chat_sessions.session_key", "=", sessionId)
+          .orderBy("chat_session_media_sends.created_at", "desc")
+          .limit(5)
+          .execute();
+        recentMedia.push(...rows.map((r) => ({ title: r.title ?? "media", reason: r.reason ?? null })));
+      } catch {}
+
+      if (unsentCandidates.length > 0) {
+        const decision = await decideMediaSend({
+          language,
+          userText: cleaned,
+          assistantReply: "",
+          recentMessages: thread.slice(-8).map((m) => ({
+            role: (m.role === "assistant" ? "assistant" : "user") as "user" | "assistant",
+            content: String(m.content ?? "").slice(0, 500),
+          })),
+          candidates: unsentCandidates.map((c) => ({
+            group_id: c.group_id,
+            slug: c.slug,
+            title: c.title,
+            description: c.description,
+            score: c.score,
+            assets: c.assets.map((a) => ({ id: a.id, media_type: a.media_type, language: a.language })),
+          })),
+          alreadySent: recentMedia,
+        });
+        console.log("[MediaDecision]", JSON.stringify(decision));
+
+        if (decision.send_media) {
+          const allowed = new Set(decision.group_ids);
+          let remaining = Math.max(0, Math.min(decision.max_assets, 2));
+          for (const c of unsentCandidates) {
+            if (!allowed.has(c.group_id) || remaining <= 0) continue;
+            const take = Math.max(0, Math.min(c.assets.length, remaining));
+            if (take <= 0) continue;
+            remaining -= take;
+            approvedMedia.push({
+              group_id: c.group_id,
+              title: c.title,
+              reason: decision.reason,
+              score: c.score,
+              assets: c.assets.slice(0, take).map((a) => ({
+                id: a.id,
+                public_url: a.public_url,
+                media_type: a.media_type,
+              })),
+            });
+          }
+          mediaDecisionCaption = decision.user_caption || "";
+        }
+      }
+    } catch (mediaErr) {
+      console.error("media selection/decision failed:", mediaErr);
+    }
+
     const candidates = await retrieveTopK(embedding, 15, 0);
 
     // Only show "no data" if the DB is truly empty
@@ -226,6 +324,33 @@ async function processMessengerBuffer(psid: string): Promise<void> {
       .join("\n\n---\n\n");
 
     const customerLine = customerName ? `Customer name: ${customerName}` : "";
+    let mediaContext = "";
+    try {
+      const recentMedia = await db
+        .selectFrom("chat_session_media_sends")
+        .innerJoin("chat_sessions", "chat_sessions.id", "chat_session_media_sends.session_id")
+        .select(["chat_session_media_sends.title", "chat_session_media_sends.reason", "chat_session_media_sends.created_at"])
+        .where("chat_sessions.session_key", "=", sessionId)
+        .orderBy("chat_session_media_sends.created_at", "desc")
+        .limit(5)
+        .execute();
+      if (recentMedia.length > 0) {
+        const lines = recentMedia
+          .map((m) => `- ${m.title ?? "media"} (${m.reason ?? "sent"})`)
+          .join("\n");
+        mediaContext = `\n\n<media_already_sent>\n${lines}\nDo not resend the same media unless the user explicitly asks. If you mention previously sent examples, do it warmly and naturally (light, helpful tone), never strict or scolding. Only mention them when useful.\n</media_already_sent>`;
+      }
+    } catch (e) {
+      console.error("media context load failed:", e);
+    }
+
+    let mediaIntentContext = "";
+    if (approvedMedia.length > 0) {
+      const titles = approvedMedia.map((m) => m.title).join(" | ");
+      const captionHint = mediaDecisionCaption ? ` Suggested caption: ${mediaDecisionCaption}` : "";
+      mediaIntentContext = `\n\n<media_to_attach>\nApproved media WILL be attached automatically after your reply: ${titles}.${captionHint}\nMention briefly and naturally what you are sending. Do not promise attachments unless listed here.\n</media_to_attach>`;
+    }
+
     const systemContent = [
       {
         type: "text" as const,
@@ -234,7 +359,7 @@ async function processMessengerBuffer(psid: string): Promise<void> {
       },
       {
         type: "text" as const,
-        text: `<context>\n${context}\n</context>${customerLine ? `\n\n${customerLine}` : ""}`,
+        text: `<context>\n${context}\n</context>${customerLine ? `\n\n${customerLine}` : ""}${mediaContext}${mediaIntentContext}`,
       },
     ];
 
@@ -283,6 +408,48 @@ async function processMessengerBuffer(psid: string): Promise<void> {
   console.log("[Assistant] response:\n" + normalizedReply);
   try {
     await sendTextMessage(psid, normalizedReply);
+
+    const shouldSendMedia = approvedMedia.length > 0;
+
+    if (shouldSendMedia) {
+      void sendTypingOn(psid);
+      const sent = sentMediaGroups.get(sessionId) ?? new Set<number>();
+      const dbSessionId = await getOrCreateSession(sessionId, customerName).catch(() => null);
+
+      for (const candidate of approvedMedia) {
+        let sentAny = false;
+        for (const m of candidate.assets.slice(0, 2)) {
+          try {
+            await sendMediaAttachment(psid, m.media_type, m.public_url);
+            sentAny = true;
+          } catch (e) {
+            console.error("media send failed:", e);
+          }
+        }
+        if (sentAny) {
+          sent.add(candidate.group_id);
+          sentMediaGroups.set(sessionId, sent);
+          if (dbSessionId) {
+            try {
+              await db
+                .insertInto("chat_session_media_sends")
+                .values({
+                  session_id: dbSessionId,
+                  group_id: candidate.group_id,
+                  asset_ids: JSON.stringify(candidate.assets.map((a) => a.id)),
+                  title: candidate.title,
+                  reason: candidate.reason,
+                  score: candidate.score,
+                })
+                .execute();
+            } catch (e) {
+              console.error("media send tracking failed:", e);
+            }
+          }
+        }
+      }
+    }
+
     if (hasContactHint(safeReply)) {
       const labels = contactButtonLabels(language);
       await sendButtonMessage(psid, labels.text, [

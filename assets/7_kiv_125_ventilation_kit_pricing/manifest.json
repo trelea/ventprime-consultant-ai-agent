@@ -1,0 +1,33 @@
+{
+  "slug": "7_kiv_125_ventilation_kit_pricing",
+  "service_slug": "kiv-125",
+  "i18n": {
+    "ru": {
+      "title": "Что такое вентиляционный клапан и что входит в стоимость 1500 лей?",
+      "description": "Вентиляционный клапан — это устройство, которое устанавливается в наружную стену, чтобы воздух в комнате обновлялся даже при закрытых окнах. Клапан работает без электричества. Поток воздуха можно регулировать вручную от 0 до 4. 1500 лей — стоимость одного клапана вместе с материалами и установкой. В стоимость входит: сверление одного отверстия в наружной стене; установка трубы диаметром 100 мм на всю толщину стены с теплошумоизоляцией внутри; установка клапана с фильтром и мембраной со стороны комнаты (для верхнего клапана предусмотрены шнуры для удобной регулировки); установка наружной решётки с сеткой от насекомых и защитой от дождя (белая или тёмно-шоколадная). Для одной комнаты обычно рекомендуем два клапана: нижний у батареи — для притока свежего воздуха, верхний — для отвода влажного. Стоимость двух клапанов с установкой — 3000 лей.",
+      "tags": "клапан KIV-125, цена, стоимость, 1500 лей, 3000 лей, комплект, установка, состав, приток, вытяжка"
+    },
+    "ro": {
+      "title": "Ce este o supapă de ventilație și ce include prețul de 1500 lei?",
+      "description": "Supapa de ventilație este un dispozitiv care se montează în peretele exterior, astfel încât aerul din cameră să se reînnoiască chiar și când ferestrele sunt închise. Supapa funcționează fără electricitate. Fluxul de aer poate fi reglat manual de la 0 la 4. 1500 lei — este prețul unei supape, inclusiv materialele și instalarea. În preț este inclus: găurirea unei deschideri în peretele exterior; instalarea unui tub cu diametrul de 100 mm pe toată grosimea peretelui, cu izolație termică și fonică în interior; instalarea supapei cu filtru și membrană din partea camerei (pentru supapa superioară sunt prevăzute șnururi pentru reglare ușoară); instalarea grilei exterioare cu plasă anti-insecte și protecție împotriva ploii (albă sau maro închis). Pentru o cameră recomandăm de obicei două supape: cea de jos lângă calorifer — pentru admisia aerului proaspăt, cea de sus — pentru evacuarea aerului umed. Prețul pentru două supape cu instalare — 3000 lei.",
+      "tags": "supapa KIV-125, pret, cost, 1500 lei, 3000 lei, kit, instalare, componente, admisie, evacuare"
+    },
+    "en": {
+      "title": "What is a ventilation valve and what is included in the 1500 lei price?",
+      "description": "A ventilation valve is a device installed in an exterior wall so that the air in the room is refreshed even when windows are closed. The valve works without electricity. Airflow can be adjusted manually from 0 to 4. 1500 lei is the price of one valve including materials and installation. The price includes: drilling one opening in the exterior wall; installing a 100 mm diameter tube through the full wall thickness with thermal and sound insulation inside; installing the valve with a filter and membrane on the room side (the upper valve includes cords for easy adjustment); installing the exterior grille with an insect screen and rain protection (white or dark brown). For one room we usually recommend two valves: a lower one near the radiator for fresh air supply, and an upper one for moist air exhaust. The price for two valves with installation is 3000 lei.",
+      "tags": "KIV-125 valve, price, cost, 1500 lei, 3000 lei, kit, installation, included, supply, exhaust"
+    }
+  },
+  "assets": [
+    {
+      "file": "photo_5233409554622653761_y_RU.jpg",
+      "media_type": "image",
+      "language": "ru"
+    },
+    {
+      "file": "photo_5233409554622653762_y_RO.jpg",
+      "media_type": "image",
+      "language": "ro"
+    }
+  ]
+}

@@ -1,0 +1,33 @@
+{
+  "slug": "2_mold_under_wallpaper",
+  "service_slug": "tratament-mucegai",
+  "i18n": {
+    "ru": {
+      "title": "Плесень под обоями",
+      "description": "На светлых обоях хорошо видно потемнение. Оно может быть признаком плесени, которая уже давно разрастается под обоями. Иногда сначала замечаешь запах сырости, а саму плесень ещё не видно. Особенно часто плесень появляется там, где воздух плохо циркулирует, — в углах комнаты, внутри шкафов и за ними. Если в квартире долго держится высокая влажность, стоит проверить эти места.",
+      "tags": "плесень, обои, сырость, влажность, углы, проблема, диагностика"
+    },
+    "ro": {
+      "title": "Mucegai sub tapet",
+      "description": "Pe tapetul deschis se vede clar o zonă întunecată. Aceasta poate fi un semn de mucegai care se dezvoltă de mult timp sub tapet. Uneori la început se simte doar mirosul de umezeală, iar mucegaiul încă nu este vizibil. Cel mai des mucegaiul apare acolo unde aerul circulă slab — în colțurile camerei, în interiorul dulapurilor și în spatele lor. Dacă în locuință umiditatea ridicată se menține mult timp, merită verificate aceste zone.",
+      "tags": "mucegai, tapet, umezeala, umiditate, colturi, problema, diagnostic"
+    },
+    "en": {
+      "title": "Mold under wallpaper",
+      "description": "A dark patch is clearly visible on light wallpaper. It can be a sign of mold that has been spreading under the wallpaper for a long time. Sometimes you first notice a damp smell while the mold itself is not yet visible. Mold most often appears where air circulation is poor — in room corners, inside cabinets, and behind them. If high humidity persists in the home for a long time, these areas should be checked.",
+      "tags": "mold, wallpaper, dampness, humidity, corners, problem, inspection"
+    }
+  },
+  "assets": [
+    {
+      "file": "photo_5233409554622653679_y.jpg",
+      "media_type": "image",
+      "language": null
+    },
+    {
+      "file": "photo_5233409554622653680_y.jpg",
+      "media_type": "image",
+      "language": null
+    }
+  ]
+}

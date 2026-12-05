@@ -1,0 +1,33 @@
+{
+  "slug": "3_severe_mold_wall_remediation",
+  "service_slug": "tratament-mucegai",
+  "i18n": {
+    "ru": {
+      "title": "Когда плесень под обоями разрастается",
+      "description": "Когда плесень разрастается под обоями, только их снять и наклеить новые обычно недостаточно. В таких случаях лучше снять обои, очистить стену и нанести специальную противогрибковую защиту. Если этого не сделать, плесень может снова появиться в том же месте. Если в вашей комнате уже есть такие пятна, лучше не откладывать решение проблемы.",
+      "tags": "плесень, обои, удаление плесени, противогрибковая защита, ремонт, обработка стен"
+    },
+    "ro": {
+      "title": "Când mucegaiul se extinde sub tapet",
+      "description": "Când mucegaiul se extinde sub tapet, de obicei nu este suficient să dai jos tapetul și să lipești unul nou. În astfel de cazuri este mai bine să îndepărtezi tapetul, să cureți peretele și să aplici o protecție antifungică specială. Dacă acest lucru nu se face, mucegaiul poate reapărea în același loc. Dacă în camera ta există deja astfel de pete, este mai bine să nu amâni rezolvarea problemei.",
+      "tags": "mucegai, tapet, indepartare mucegai, protectie antifungica, reparatie, tratare pereti"
+    },
+    "en": {
+      "title": "When mold spreads under wallpaper",
+      "description": "When mold spreads under wallpaper, simply removing it and putting up new wallpaper is usually not enough. In such cases, it is better to remove the wallpaper, clean the wall, and apply a special anti-mold treatment. If this is not done, mold can return in the same place. If you already have such spots in your room, it is better not to delay solving the problem.",
+      "tags": "mold, wallpaper, mold removal, anti-mold treatment, repair, wall treatment"
+    }
+  },
+  "assets": [
+    {
+      "file": "photo_5233409554622653681_y.jpg",
+      "media_type": "image",
+      "language": null
+    },
+    {
+      "file": "photo_5233409554622653682_y.jpg",
+      "media_type": "image",
+      "language": null
+    }
+  ]
+}

@@ -123,3 +123,38 @@ export async function sendButtonMessage(
     throw new Error(`Messenger button send failed (${res.status}): ${body}`);
   }
 }
+
+export async function sendMediaAttachment(
+  psid: string,
+  type: "image" | "video",
+  url: string,
+): Promise<void> {
+  if (!TOKEN)
+    throw new Error(
+      "META_PAGE_ACCESS_TOKEN (or VENTPRIME_SYSTEM_USER_TOKEN) is not set",
+    );
+  const res = await fetch(`https://graph.facebook.com/${VERSION}/me/messages`, {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      Authorization: `Bearer ${TOKEN}`,
+    },
+    body: JSON.stringify({
+      recipient: { id: psid },
+      messaging_type: "RESPONSE",
+      message: {
+        attachment: {
+          type,
+          payload: {
+            url,
+            is_reusable: true,
+          },
+        },
+      },
+    }),
+  });
+  if (!res.ok) {
+    const body = await res.text();
+    throw new Error(`Messenger media send failed (${res.status}): ${body}`);
+  }
+}

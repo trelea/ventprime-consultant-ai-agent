@@ -1,0 +1,28 @@
+{
+  "slug": "1_nursery_dual_valve_ventilation",
+  "service_slug": "ventilatie-rezidentiala",
+  "i18n": {
+    "ru": {
+      "title": "Спальня после установки двух вентиляционных клапанов",
+      "description": "Приточный клапан установили рядом с батареей, а вытяжной — на уровне окна. Свежий воздух поступает мягко и успевает согреться у батареи (это особенно важно, если в комнате спит ребёнок). Оба клапана аккуратно вписались в интерьер. После монтажа всё чисто и красиво.",
+      "tags": "детская, спальня, приточный клапан, вытяжной клапан, установка, пример работы, вентиляция"
+    },
+    "ro": {
+      "title": "Dormitor după instalarea a două supape de ventilație",
+      "description": "Supapa de admisie a fost instalată lângă calorifer, iar cea de evacuare — la nivelul ferestrei. Aerul proaspăt intră lin și are timp să se încălzească lângă calorifer (acest lucru este deosebit de important dacă în cameră doarme un copil). Ambele supape se integrează discret în interior. După montaj, totul este curat și arată bine.",
+      "tags": "camera copilului, dormitor, supapa admisie, supapa evacuare, instalare, exemplu lucrare, ventilatie"
+    },
+    "en": {
+      "title": "Bedroom after installing two ventilation valves",
+      "description": "The supply valve was installed near the radiator, and the exhaust valve at window level. Fresh air enters gently and has time to warm up near the radiator (this is especially important if a child sleeps in the room). Both valves fit neatly into the interior. After installation, everything is clean and tidy.",
+      "tags": "nursery, bedroom, supply valve, exhaust valve, installation, project example, ventilation"
+    }
+  },
+  "assets": [
+    {
+      "file": "photo_5233409554622653678_y.jpg",
+      "media_type": "image",
+      "language": null
+    }
+  ]
+}

@@ -1,0 +1,33 @@
+{
+  "slug": "5_clean_core_drilling_wall_facade",
+  "service_slug": "gaurire-curata",
+  "i18n": {
+    "ru": {
+      "title": "Много ли пыли при сверлении? Что будет с обоями и фасадом?",
+      "description": "Слева — отверстие в стене сразу после сверления, справа — вид снаружи после установки клапана. Во время работы стена закрывается защитной плёнкой, а пыль сразу собирается пылесосом. Поэтому в комнате остаётся чисто, обои не пачкаются. Снаружи аккуратно монтируется решётка клапана. Если вы переживаете за чистоту во время монтажа — всё проходит аккуратно.",
+      "tags": "сверление, чистый монтаж, пыль, обои, фасад, решетка, установка клапана, пример работы"
+    },
+    "ro": {
+      "title": "Se face mult praf la găurire? Ce se întâmplă cu tapetul și fațada?",
+      "description": "În stânga — gaura din perete imediat după găurire, în dreapta — vederea din exterior după instalarea supapei. În timpul lucrării peretele este protejat cu folie, iar praful este colectat imediat cu aspiratorul. De aceea în cameră rămâne curat, iar tapetul nu se murdărește. La exterior grila supapei se montează îngrijit. Dacă vă faceți griji pentru curățenie în timpul montajului — totul se face curat și atent.",
+      "tags": "gaurire, montaj curat, praf, tapet, fatada, grila, instalare supapa, exemplu lucrare"
+    },
+    "en": {
+      "title": "Is there a lot of dust during drilling? What happens to wallpaper and facade?",
+      "description": "On the left — the wall opening right after drilling; on the right — the outside view after the valve is installed. During work, the wall is covered with protective film and dust is collected immediately by a vacuum. That is why the room stays clean and the wallpaper does not get dirty. Outside, the valve grille is mounted neatly. If you are worried about cleanliness during installation — the work is done carefully and cleanly.",
+      "tags": "drilling, clean installation, dust, wallpaper, facade, grille, valve installation, project example"
+    }
+  },
+  "assets": [
+    {
+      "file": "photo_5233409554622653690_y.jpg",
+      "media_type": "image",
+      "language": null
+    },
+    {
+      "file": "photo_5233409554622653691_y.jpg",
+      "media_type": "image",
+      "language": null
+    }
+  ]
+}

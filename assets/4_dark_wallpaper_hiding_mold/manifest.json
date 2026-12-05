@@ -1,0 +1,28 @@
+{
+  "slug": "4_dark_wallpaper_hiding_mold",
+  "service_slug": "tratament-mucegai",
+  "i18n": {
+    "ru": {
+      "title": "Как тёмные обои скрывают плесень",
+      "description": "Слева — так выглядит угол с тёмными обоями в обычной комнате. Справа — тот же угол при подсветке. При обычном освещении проблема почти не заметна, но на самом деле в углу уже есть плесень. На тёмных обоях её легко не увидеть, поэтому такие места стоит проверять внимательнее.",
+      "tags": "плесень, темные обои, скрытая плесень, угол, влажность, проверка, диагностика"
+    },
+    "ro": {
+      "title": "Cum tapetul închis la culoare ascunde mucegaiul",
+      "description": "În stânga — așa arată colțul cu tapet închis la culoare într-o cameră obișnuită. În dreapta — același colț iluminat. La lumina normală problema aproape nu se vede, dar în realitate în colț există deja mucegai. Pe tapetul închis la culoare acesta este ușor de trecut cu vederea, de aceea astfel de zone merită verificate mai atent.",
+      "tags": "mucegai, tapet inchis, mucegai ascuns, colt, umiditate, verificare, diagnostic"
+    },
+    "en": {
+      "title": "How dark wallpaper hides mold",
+      "description": "On the left is how a corner with dark wallpaper looks in a normal room. On the right is the same corner under direct light. In normal lighting the problem is almost invisible, but in reality there is already mold in the corner. On dark wallpaper it is easy to miss, so such areas should be checked more carefully.",
+      "tags": "mold, dark wallpaper, hidden mold, corner, humidity, inspection, diagnosis"
+    }
+  },
+  "assets": [
+    {
+      "file": "photo_5233409554622653685_y.jpg",
+      "media_type": "image",
+      "language": null
+    }
+  ]
+}

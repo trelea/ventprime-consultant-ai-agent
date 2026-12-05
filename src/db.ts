@@ -33,6 +33,49 @@ export interface Database {
     model_used: string | null;
     created_at: Generated<string>;
   };
+  media_groups: {
+    id: Generated<number>;
+    slug: string;
+    service_slug: string | null;
+    created_at: Generated<string>;
+    updated_at: Generated<string>;
+  };
+  media_group_i18n: {
+    id: Generated<number>;
+    group_id: number;
+    language: string;
+    title: string;
+    description: string;
+    tags: string | null;
+    content_hash: string;
+    embedding: string | null;
+    embedding_model: string | null;
+    embedding_dim: number | null;
+    created_at: Generated<string>;
+    updated_at: Generated<string>;
+  };
+  media_assets: {
+    id: Generated<number>;
+    group_id: number;
+    sha256: string;
+    asset_key: string;
+    public_url: string;
+    media_type: string;
+    mime_type: string | null;
+    language: string | null;
+    created_at: Generated<string>;
+    updated_at: Generated<string>;
+  };
+  chat_session_media_sends: {
+    id: Generated<number>;
+    session_id: number;
+    group_id: number;
+    asset_ids: string | null;
+    title: string | null;
+    reason: string | null;
+    score: number | null;
+    created_at: Generated<string>;
+  };
 }
 
 const url = process.env.TURSO_DATABASE_URL as string;

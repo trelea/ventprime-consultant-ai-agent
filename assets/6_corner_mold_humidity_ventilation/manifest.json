@@ -1,0 +1,28 @@
+{
+  "slug": "6_corner_mold_humidity_ventilation",
+  "service_slug": "ventilatie-rezidentiala",
+  "i18n": {
+    "ru": {
+      "title": "Почему чернеют углы в комнате и на окнах?",
+      "description": "Тёмные пятна в углах обычно появляются из-за сырости. Когда в комнате не хватает свежего воздуха, влага остаётся внутри. Со временем это приводит к плесени на стенах и окнах. Если для вас это знакомая ситуация, обычно начинают с простой проверки вентиляции в комнате.",
+      "tags": "плесень, углы, окна, сырость, влажность, конденсат, вентиляция, причина"
+    },
+    "ro": {
+      "title": "De ce se înnegresc colțurile din cameră și ferestrele?",
+      "description": "Petele întunecate din colțuri apar de obicei din cauza umezelii. Când în cameră nu este suficient aer proaspăt, umezeala rămâne în interior. Cu timpul, aceasta duce la mucegai pe pereți și la ferestre. Dacă situația vă este familiară, de obicei se începe cu o verificare simplă a ventilației din cameră.",
+      "tags": "mucegai, colturi, ferestre, umezeala, umiditate, condens, ventilatie, cauza"
+    },
+    "en": {
+      "title": "Why do corners and windows turn black?",
+      "description": "Dark spots in corners usually appear because of dampness. When there is not enough fresh air in the room, moisture stays inside. Over time, this leads to mold on walls and windows. If this situation is familiar to you, the usual first step is a simple ventilation check in the room.",
+      "tags": "mold, corners, windows, dampness, humidity, condensation, ventilation, cause"
+    }
+  },
+  "assets": [
+    {
+      "file": "photo_5233409554622653692_y.jpg",
+      "media_type": "image",
+      "language": null
+    }
+  ]
+}
