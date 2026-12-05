@@ -38,11 +38,11 @@ Ventilația naturală folosește diferența de presiune și temperatură pentru 
 - Nu tratează mucegaiul existent — acesta trebuie îndepărtat separat.
 - Nu funcționează fără tiraj natural suficient (depinde de temperatură, vânt, particularitățile clădirii).
 
-## Când recomandăm ventilația forțată (cu recuperator)
+## Cazuri speciale (discutate cu consultantul)
 
-- Baie, duș, toaletă — după duș/baie trebuie eliminați vaporii; adesea suficient un ventilator de evacuare obișnuit.
-- Birou, cafenea, clinică — când mulți oameni trec prin încăpere, aerul trebuie reînnoit mai repede.
-- Cameră fără ieșire directă în exterior — conducta poate trece printr-o încăpere învecinată cu ieșire la stradă; poate fi nevoie de un sistem cu ventilator reglabil.
+- Baie, duș, toaletă — după duș/baie trebuie eliminați vaporii; adesea este suficient un ventilator de evacuare obișnuit.
+- Spații cu trafic mare (birou, cafenea, clinică) sau camere fără ieșire directă în exterior — situația se analizează separat.
+- Dacă clientul întreabă despre recuperator: explicăm calm că este un alt sistem, des confundat cu ventilația naturală. În majoritatea cazurilor, pentru locuințe, VentPrime recomandă ventilație naturală cu supape de ventilație. Un consultant VentPrime poate contacta telefonic clientul pentru a explica diferențele și a sugera varianta potrivită.
 
 ## Legătură cu articolele
 

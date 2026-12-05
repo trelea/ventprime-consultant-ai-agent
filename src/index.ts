@@ -25,12 +25,28 @@ import {
 import {
   sendTextMessage,
   sendButtonMessage,
+  sendQuickReplies,
   sendMarkSeen,
   sendTypingOn,
   sendMediaAttachment,
   getMessengerUserName,
   maskPsid,
 } from "./lib/messengerSend.js";
+import {
+  detectLeadIntent,
+  leadCtaLabels,
+  leadClarifyLabels,
+  type LeadIntent,
+} from "./lib/lead.js";
+import {
+  signLeadToken,
+  verifyLeadToken,
+  buildLeadFormUrl,
+  renderLeadFormPage,
+  renderLeadSuccessPage,
+  renderLeadErrorPage,
+  validateLeadForm,
+} from "./lib/leadForm.js";
 
 function errInfo(err: unknown): Record<string, unknown> {
   if (err instanceof Error) {
@@ -102,6 +118,30 @@ const msgBuffers = new Map<string, MsgBuffer>();
 
 // Dedupe: avoid resending same media group in a session (best-effort, in-memory).
 const sentMediaGroups = new Map<string, Set<number>>();
+// Dedupe: avoid spamming lead form CTA for same session+intent.
+const sentLeadForms = new Map<string, number>();
+const LEAD_FORM_DEDUPE_MS = 6 * 60 * 60 * 1000;
+
+function shouldSendLeadForm(sessionId: string, intent: string): boolean {
+  const key = `${sessionId}::${intent}`;
+  const now = Date.now();
+  const prev = sentLeadForms.get(key);
+  if (prev && now - prev < LEAD_FORM_DEDUPE_MS) return false;
+  sentLeadForms.set(key, now);
+  return true;
+}
+
+function getPublicBaseUrl(reqUrl?: string): string {
+  const envBase = process.env.PUBLIC_BASE_URL || process.env.APP_URL || "";
+  if (envBase) return envBase.replace(/\/$/, "");
+  if (reqUrl) {
+    try {
+      const u = new URL(reqUrl);
+      return `${u.protocol}//${u.host}`;
+    } catch {}
+  }
+  return "";
+}
 
 async function processMessengerBuffer(psid: string): Promise<void> {
   const buf = msgBuffers.get(psid);
@@ -250,9 +290,10 @@ async function processMessengerBuffer(psid: string): Promise<void> {
       .executeTakeFirst();
     const docCount = Number(countRes?.n ?? 0);
     if (docCount === 0) {
+      console.error("[Messenger] no indexed documents available", { psid: maskPsid(psid), sessionId });
       await sendTextMessage(
         psid,
-        "Nu am inca date despre companie. Ruleaza indexarea mai intai. Contact: +373 68 487 322 / contact@ventprime.md.",
+        "Momentan nu am informațiile încărcate. Te rog încearcă puțin mai târziu.",
       ).catch(() => {});
       return;
     }
@@ -499,17 +540,105 @@ async function processMessengerBuffer(psid: string): Promise<void> {
       }
     }
 
-    if (hasContactHint(safeReply)) {
-      const labels = contactButtonLabels(language);
-      console.log("[Messenger] sending contact buttons", { psid: maskPsid(psid), sessionId, language });
-      await sendButtonMessage(psid, labels.text, [
-        { type: "phone_number", title: labels.call, payload: "+37368487322" },
-        { type: "web_url", title: labels.site, url: "https://ventprime.md" },
-      ]).catch((e) => console.error("[Messenger] button send failed", {
-        psid: maskPsid(psid),
-        sessionId,
-        ...errInfo(e),
-      }));
+    const lead = detectLeadIntent({
+      userText: cleaned,
+      assistantReply: safeReply,
+      language,
+    });
+    const replyContactHint = hasContactHint(safeReply);
+    if (!lead.isLead && replyContactHint) {
+      lead.isLead = true;
+      lead.reasons.push("assistant_contact_hint");
+      if (lead.intent === "unknown") {
+        // keep unknown -> clarify, so we collect data instead of exposing contacts
+      }
+    }
+    if (lead.isLead) {
+      console.log(
+        "[Lead] decision_point " +
+          JSON.stringify({
+            ts: new Date().toISOString(),
+            channel: "messenger",
+            psid: maskPsid(psid),
+            sessionId,
+            language,
+            customerName: customerName ?? null,
+            intent: lead.intent,
+            reasons: lead.reasons,
+            explicitContactRequest: lead.explicitContactRequest,
+            userText: cleaned.slice(0, 500),
+            replyPreview: safeReply.slice(0, 300),
+          }),
+      );
+
+      const baseUrl = getPublicBaseUrl();
+      if (!baseUrl) {
+        console.warn("[Lead] cannot send lead form: PUBLIC_BASE_URL/APP_URL missing", {
+          psid: maskPsid(psid),
+          sessionId,
+          intent: lead.intent,
+        });
+      } else if (lead.intent === "unknown") {
+        if (shouldSendLeadForm(sessionId, "clarify")) {
+          const clarify = leadClarifyLabels(language);
+          await sendQuickReplies(psid, clarify.text, [
+            { content_type: "text", title: clarify.consultation, payload: "lead:intent:consultation" },
+            { content_type: "text", title: clarify.installation, payload: "lead:intent:installation_request" },
+          ]).catch((e) =>
+            console.error("[Lead] clarify quick replies failed", {
+              psid: maskPsid(psid),
+              sessionId,
+              ...errInfo(e),
+            }),
+          );
+          console.log("[Lead] clarify_sent " + JSON.stringify({ ts: new Date().toISOString(), psid: maskPsid(psid), sessionId, language }));
+        }
+      } else {
+        if (shouldSendLeadForm(sessionId, lead.intent)) {
+          try {
+            const token = signLeadToken({
+              psid,
+              sessionId,
+              intent: lead.intent,
+              lang: language,
+              name: customerName ?? undefined,
+            });
+            const formUrl = buildLeadFormUrl(baseUrl, token);
+            const cta = leadCtaLabels(language);
+            await sendButtonMessage(psid, cta.text, [
+              { type: "web_url", title: cta.button, url: formUrl },
+            ]);
+            console.log(
+              "[Lead] form_link_sent " +
+                JSON.stringify({
+                  ts: new Date().toISOString(),
+                  psid: maskPsid(psid),
+                  sessionId,
+                  language,
+                  intent: lead.intent,
+                  formUrlHost: new URL(formUrl).host,
+                }),
+            );
+          } catch (e) {
+            console.error("[Lead] form_link_send_failed", {
+              psid: maskPsid(psid),
+              sessionId,
+              intent: lead.intent,
+              ...errInfo(e),
+            });
+          }
+        }
+      }
+
+      // Fallback: only if user explicitly asked for contacts and no form could be sent.
+      if (lead.explicitContactRequest && !baseUrl) {
+        const labels = contactButtonLabels(language);
+        console.log("[Lead] explicit contact fallback (no form url)", { psid: maskPsid(psid), sessionId, language });
+        await sendButtonMessage(psid, labels.text, [
+          { type: "phone_number", title: labels.call, payload: "+37368487322" },
+          { type: "web_url", title: labels.site, url: "https://ventprime.md" },
+        ]).catch((e) => console.error("[Messenger] button send failed", { psid: maskPsid(psid), sessionId, ...errInfo(e) }));
+      }
     }
   } catch (sendErr) {
     console.error("[Messenger] sendTextMessage failed (omitting retry)", {
@@ -563,6 +692,41 @@ async function handleMessengerEvent(ev: MessengerEvent): Promise<void> {
       if (processedMids.size > 5000) {
         const first = processedMids.values().next().value;
         if (first) processedMids.delete(first);
+      }
+    }
+
+    const quickPayload = ev.message?.quick_reply?.payload;
+    if (quickPayload && quickPayload.startsWith("lead:intent:")) {
+      const intent: LeadIntent | null =
+        quickPayload === "lead:intent:installation_request"
+          ? "installation_request"
+          : quickPayload === "lead:intent:consultation"
+            ? "consultation"
+            : null;
+      if (intent) {
+        const sessionId = `messenger:${psid}`;
+        const lang = await detectLanguageSmart(ev.message?.text?.trim() || "ro").catch(() => "ro");
+        let customerName = await getSessionCustomerName(sessionId).catch(() => null);
+        if (!customerName) {
+          customerName = await getMessengerUserName(psid).catch(() => null);
+          if (customerName) await getOrCreateSession(sessionId, customerName).catch(() => {});
+        }
+        console.log("[Lead] intent_selected " + JSON.stringify({ ts: new Date().toISOString(), psid: maskPsid(psid), sessionId, intent, lang }));
+        const baseUrl = getPublicBaseUrl();
+        if (!baseUrl) {
+          console.warn("[Lead] cannot send lead form after intent selection: missing PUBLIC_BASE_URL/APP_URL", { psid: maskPsid(psid), sessionId, intent });
+          return;
+        }
+        try {
+          const token = signLeadToken({ psid, sessionId, intent, lang, name: customerName ?? undefined });
+          const formUrl = buildLeadFormUrl(baseUrl, token);
+          const cta = leadCtaLabels(lang);
+          await sendButtonMessage(psid, cta.text, [{ type: "web_url", title: cta.button, url: formUrl }]);
+          console.log("[Lead] form_link_sent " + JSON.stringify({ ts: new Date().toISOString(), psid: maskPsid(psid), sessionId, language: lang, intent, source: "quick_reply" }));
+        } catch (e) {
+          console.error("[Lead] form_link_send_failed_after_quick_reply", { psid: maskPsid(psid), sessionId, intent, ...errInfo(e) });
+        }
+        return;
       }
     }
 
@@ -628,6 +792,69 @@ async function handleMessengerEvent(ev: MessengerEvent): Promise<void> {
     return;
   }
 }
+
+// Lead form (Messenger web_url button opens this)
+app.get("/lead-form", (c) => {
+  const token = c.req.query("token") || "";
+  const payload = verifyLeadToken(token);
+  if (!payload) {
+    return c.html(renderLeadErrorPage("ro"), 400);
+  }
+  return c.html(renderLeadFormPage({ token, payload }));
+});
+
+app.post("/lead-form", async (c) => {
+  const body = await c.req.parseBody();
+  const token = String(body.token || "");
+  const payload = verifyLeadToken(token);
+  if (!payload) {
+    return c.html(renderLeadErrorPage("ro"), 400);
+  }
+
+  const values = {
+    full_name: String(body.full_name || ""),
+    phone: String(body.phone || ""),
+    address: String(body.address || ""),
+    affected_rooms_count: String(body.affected_rooms_count || ""),
+  };
+  const result = validateLeadForm(payload.intent, values);
+  if (!result.ok) {
+    return c.html(renderLeadFormPage({ token, payload, error: result.error, values }), 400);
+  }
+
+  console.log(
+    "[Lead] form_submitted " +
+      JSON.stringify({
+        ts: new Date().toISOString(),
+        channel: "messenger",
+        psid: maskPsid(payload.psid),
+        sessionId: payload.sessionId,
+        intent: payload.intent,
+        language: payload.lang,
+        full_name: result.data.full_name,
+        phone: result.data.phone,
+        address: result.data.address ?? null,
+        affected_rooms_count: result.data.affected_rooms_count ?? null,
+        source: "messenger_form",
+      }),
+  );
+
+  // Best-effort confirmation back into Messenger chat.
+  try {
+    const lang = payload.lang === "ru" ? "ru" : payload.lang === "en" ? "en" : "ro";
+    const msg =
+      lang === "ru"
+        ? "Спасибо! Мы получили ваши данные и скоро свяжемся с вами."
+        : lang === "en"
+          ? "Thank you! We received your details and will contact you soon."
+          : "Mulțumim! Am primit datele dvs. și vă contactăm în curând.";
+    void sendTextMessage(payload.psid, msg).catch((e) =>
+      console.error("[Lead] confirmation message failed", { psid: maskPsid(payload.psid), sessionId: payload.sessionId, ...errInfo(e) }),
+    );
+  } catch {}
+
+  return c.html(renderLeadSuccessPage(payload.lang));
+});
 
 const VERIFY_TOKEN = process.env.META_WEBHOOK_VERIFY_TOKEN || "";
 const GRAPH_VERSION = process.env.META_GRAPH_API_VERSION || "v27.0";

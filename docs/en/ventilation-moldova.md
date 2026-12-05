@@ -27,11 +27,12 @@ Picture a typical bedroom with a radiator under the window. We usually install t
 
 The degree of valve opening can be adjusted. A small opening is enough for micro-ventilation. When you need a stronger air intake, the valves can be opened wider.
 
-### When we recommend forced ventilation
+### Special cases (discussed with a consultant)
 
 - In a bathroom, shower room or toilet. After a shower or bath, steam needs to be removed. A standard extractor fan is often enough for this.
-- In an office, café or clinic. When many people pass through a room, the air needs refreshing faster. In such cases we consider forced ventilation with heat recovery.
-- In a room with no direct access to the outside. If ventilation cannot be routed through an exterior wall or ceiling, the duct can be run through an adjacent room with access to the street. Such a setup may need a system with an adjustable fan.
+- In an office, café or clinic. When many people pass through a room, the air needs refreshing faster. A VentPrime consultant can contact you by phone to explain the options and recommend the right solution.
+- In a room with no direct access to the outside. The situation should be assessed separately; a VentPrime consultant can contact you by phone to explain the options and recommend the right solution.
+- If a customer asks about a recuperator/heat recovery unit: calmly explain that it is a different system and is often confused with natural ventilation. In most cases, for homes, VentPrime recommends natural ventilation with ventilation valves, and a consultant can call to clarify the differences and suggest the right option.
 
 ### How VentPrime valves are designed
 

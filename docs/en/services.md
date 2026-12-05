@@ -48,12 +48,11 @@ We supply and install natural ventilation systems on a turnkey basis for apartme
 
 ## Natural vents or a heat recovery ventilator
 
-- For a habitable room with an exterior wall where the main issue is stuffiness, humidity or fogged windows, start with a pair of vents.
-- A heat recovery ventilator may be worth the extra cost when the customer needs powered air exchange independent of natural draft and recovery of some outgoing heat.
-- A heat recovery unit’s fan needs to run for powered ventilation; noise depends on model and speed. Switching it off stops powered ventilation.
-- Natural vents produce no motor noise and can stay partly open overnight, allowing air exchange whenever natural draft is present.
-- A VentPrime vent closes at setting 0.
-- For busy offices, cafés or clinics, powered ventilation with heat recovery can be evaluated. For bathrooms, an exhaust fan is often suitable for quick steam removal.
+- In most cases, VentPrime installs natural ventilation systems with ventilation valves.
+- For a habitable room with an exterior wall where the main issue is stuffiness, humidity, or window condensation, we usually recommend two vents.
+- If a customer asks about a heat recovery unit/recuperator: calmly explain that it is a different system and is often confused with natural ventilation. In most cases, for homes, VentPrime recommends natural ventilation with ventilation valves.
+- Next step: a VentPrime consultant can contact the customer by phone to explain the differences and suggest the right option for their situation. Phone: +373 68 487 322.
+- For bathrooms, an exhaust fan is often suitable for quick steam removal. Unusual cases are passed to a specialist.
 
 ## Additional services
 

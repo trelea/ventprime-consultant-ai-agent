@@ -46,14 +46,13 @@ Vindem și instalăm la cheie sisteme de ventilație naturală pentru apartament
 - Hota captează aburul în timpul gătitului; valvele asigură schimbul general de aer. Ambele lucrări pot fi incluse în aceeași cerere.
 - Lucrările la hotă se estimează separat.
 
-## Valve sau recuperator de căldură
+## Valve sau recuperator
 
-- Pentru o cameră de locuit cu perete exterior, unde problema este aerul închis, umiditatea sau condensul pe geamuri, recomandăm mai întâi două valve.
-- Un recuperator poate merita când clientul dorește ventilație forțată independentă de tiraj și recuperarea unei părți din căldură.
-- Recuperatorul necesită ventilator pornit pentru aerisire forțată; zgomotul depinde de model/viteză. La oprire, ventilația forțată încetează.
-- Valvele nu produc zgomot de motor și pot rămâne întredeschise noaptea; schimbul de aer continuă cât timp există tiraj natural.
-- Valva VentPrime se închide în poziția 0.
-- Pentru spații cu vizitare mare (cafenea, clinică, birou) poate fi discutată ventilația forțată cu recuperare. Pentru baie, un ventilator de evacuare poate fi potrivit pentru eliminarea rapidă a aburului.
+- În majoritatea cazurilor, VentPrime instalează sisteme de ventilație naturală cu supape de ventilație.
+- Pentru o cameră de locuit cu perete exterior, unde problema este aerul închis, umiditatea sau condensul pe geamuri, recomandăm de regulă două valve.
+- Dacă clientul întreabă despre recuperator: explicăm calm că recuperatorul este un sistem diferit și că deseori se confundă cu ventilația naturală. În majoritatea cazurilor, pentru locuințe, VentPrime recomandă ventilație naturală cu supape de ventilație.
+- Pasul următor: un consultant VentPrime poate contacta telefonic clientul pentru a explica diferențele și a sugera varianta potrivită pentru situația lui. Telefon: +373 68 487 322.
+- Pentru baie, un ventilator de evacuare poate fi potrivit pentru eliminarea rapidă a aburului. Situațiile neobișnuite se transmit specialistului.
 
 ## Servicii suplimentare
 

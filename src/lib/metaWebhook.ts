@@ -63,26 +63,17 @@ export function normalizeContactLinks(text: string): string {
   out = out.replace(/(tel:\+[0-9]+)/g, " $1 ");
   out = out.replace(/(mailto:[^\s]+)/g, " $1 ");
   out = out.replace(/(https:\/\/[^\s]+)/g, " $1 ");
-  const hasContact = hasContactHint(out);
-  if (hasContact) {
-    const footerLines: string[] = [];
-    if (!/tel:\+37368487322/.test(out)) footerLines.push("tel:+37368487322");
-    if (!/mailto:contact@ventprime\.md/.test(out))
-      footerLines.push("mailto:contact@ventprime.md");
-    if (!/https:\/\/ventprime\.md/.test(out))
-      footerLines.push("https://ventprime.md");
-    if (footerLines.length > 0) {
-      out = out.trimEnd() + "\n\n" + footerLines.join(" | ");
-    }
-  }
   return out;
 }
 
 export function fallbackMessage(lang: string): string {
   if (lang === "ru") {
-    return "Не понял вопрос. Переформулируйте, пожалуйста, или свяжитесь с нами: +373 68 487 322 / contact@ventprime.md.";
+    return "Не совсем понял вопрос. Пожалуйста, уточните, чем могу помочь.";
   }
-  return "Nu am înțeles întrebarea. Te rog reformulează sau contactează-ne la +373 68 487 322 / contact@ventprime.md.";
+  if (lang === "en") {
+    return "I didn't quite understand. Please rephrase your question and I'll help.";
+  }
+  return "Nu am înțeles exact întrebarea. Te rog reformulează și te ajut cu plăcere.";
 }
 
 export function isValidReply(reply: string, detectedLang: string): boolean {

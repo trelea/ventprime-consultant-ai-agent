@@ -6,6 +6,8 @@ Acest fișier reunește ghiduri practice VentPrime despre ventilația naturală,
 
 Dacă iarna se aburesc ferestrele, în cameră este umiditate sau doriți să aerisiți mai des dormitorul cu ferestrele închise, începeți prin a vedea cum va intra aerul în cameră și va ieși din ea.
 
+În majoritatea cazurilor, VentPrime instalează sisteme de ventilație naturală cu supape de ventilație. Dacă sunteți interesat de recuperator, un consultant VentPrime vă poate contacta telefonic pentru a explica diferențele dintre recuperator și ventilația naturală și pentru a recomanda soluția potrivită.
+
 Pentru dormitoare, sufragerii, bucătării, coridoare și mansarde cu ieșire la exterior, noi la VentPrime recomandăm de obicei **ventilația naturală**: pentru o cameră instalăm două valve — una aduce aer proaspăt, cealaltă elimină aerul umed din încăpere.
 
 ### Comparație: ventilația naturală VentPrime vs. recuperator de cameră
@@ -29,11 +31,12 @@ Imaginați-vă un dormitor obișnuit cu caloriferul sub fereastră. Cel mai ades
 
 Gradul de deschidere a valvelor poate fi schimbat: pentru micro-ventilație este suficientă o deschidere mică; când este nevoie de un aport mai intens, valvele pot fi deschise mai mult.
 
-### Când recomandăm ventilația forțată
+### Cazuri speciale (discutate cu consultantul)
 
-- În baie, duș sau toaletă — după duș sau baie trebuie eliminați vaporii; adesea suficient un ventilator de evacuare obișnuit.
-- În birou, cafenea sau clinică — când mulți oameni trec prin încăpere, aerul trebuie reînnoit mai repede.
-- Într-o cameră fără ieșire directă în exterior — conducta poate trece printr-o încăpere învecinată cu ieșire la stradă; poate fi nevoie de un sistem cu ventilator reglabil.
+- În baie, duș sau toaletă — după duș sau baie trebuie eliminați vaporii; adesea este suficient un ventilator de evacuare obișnuit.
+- În birou, cafenea sau clinică — când mulți oameni trec prin încăpere, aerul trebuie reînnoit mai repede; un consultant VentPrime poate contacta telefonic pentru a recomanda soluția potrivită.
+- Într-o cameră fără ieșire directă în exterior — situația se analizează separat; consultantul VentPrime poate contacta telefonic pentru a explica opțiunile și a recomanda soluția potrivită.
+- Dacă clientul întreabă despre recuperator: explicăm calm că este un alt sistem, des confundat cu ventilația naturală. În majoritatea cazurilor, pentru locuințe, recomandăm ventilație naturală cu supape de ventilație, iar consultantul poate suna pentru a clarifica diferențele și a sugera varianta potrivită.
 
 ### Cum sunt construite valvele VentPrime
 

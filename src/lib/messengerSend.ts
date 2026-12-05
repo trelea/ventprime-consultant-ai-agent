@@ -275,3 +275,56 @@ export async function sendMediaAttachment(
     body: body.slice(0, 500),
   });
 }
+
+export interface QuickReply {
+  content_type: "text" | "user_phone_number" | "user_email";
+  title?: string;
+  payload?: string;
+  image_url?: string;
+}
+
+export async function sendQuickReplies(
+  psid: string,
+  text: string,
+  quickReplies: QuickReply[],
+): Promise<void> {
+  if (!TOKEN)
+    throw new Error(
+      "META_PAGE_ACCESS_TOKEN (or VENTPRIME_SYSTEM_USER_TOKEN) is not set",
+    );
+  console.log("[Messenger] sendQuickReplies start", {
+    psid: maskPsid(psid),
+    textLen: text.length,
+    quickReplies: quickReplies.map((q) => ({ content_type: q.content_type, title: q.title })),
+  });
+  const res = await fetch(`https://graph.facebook.com/${VERSION}/me/messages`, {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      Authorization: `Bearer ${TOKEN}`,
+    },
+    body: JSON.stringify({
+      recipient: { id: psid },
+      messaging_type: "RESPONSE",
+      message: {
+        text,
+        quick_replies: quickReplies,
+      },
+    }),
+  });
+  if (!res.ok) {
+    const body = await res.text().catch(() => "");
+    console.error("[Messenger] sendQuickReplies failed", {
+      psid: maskPsid(psid),
+      status: res.status,
+      body: body.slice(0, 2000),
+    });
+    throw new Error(`Messenger quick replies send failed (${res.status}): ${body}`);
+  }
+  const body = await res.text().catch(() => "");
+  console.log("[Messenger] sendQuickReplies ok", {
+    psid: maskPsid(psid),
+    status: res.status,
+    body: body.slice(0, 500),
+  });
+}

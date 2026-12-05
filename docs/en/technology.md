@@ -38,11 +38,11 @@ Natural ventilation uses differences in pressure and temperature to move air. It
 - Does not treat mould that has already appeared — existing mould must be removed separately.
 - Does not work without sufficient natural draft (depends on temperature, wind, building specifics).
 
-## When we recommend forced ventilation (with a heat recovery unit)
+## Special cases (discussed with a consultant)
 
 - Bathroom, shower room, toilet — after a shower or bath, steam needs to be removed; a standard extractor fan is often enough.
-- Office, café or clinic — when many people pass through a room, the air needs refreshing faster.
-- A room with no direct access to the outside — the duct can be run through an adjacent room with access to the street; such a setup may need a system with an adjustable fan.
+- High-traffic spaces (office, café, clinic) or rooms with no direct access to the outside — the situation is assessed separately.
+- If a customer asks about a recuperator/heat recovery unit: calmly explain that it is a different system and is often confused with natural ventilation. In most cases, for homes, VentPrime recommends natural ventilation with ventilation valves. A VentPrime consultant can contact the customer by phone to explain the differences and suggest the right option for their situation.
 
 ## Link to articles
 
