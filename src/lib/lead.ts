@@ -5,6 +5,17 @@ import {
   type ExtractIntent,
   type LeadField,
 } from "./leadExtract.js";
+import {
+  extractPreferredInstallSchedule,
+  formatScheduleForHuman,
+  buildScheduleAskMessage,
+  buildScheduleClarifyMessage,
+  buildScheduleSavedMessage,
+  buildScheduleNoPreferenceMessage,
+  looksLikeSchedulePreference,
+  mergeScheduleWithSaved,
+  type ScheduleExtractResult,
+} from "./leadSchedule.js";
 
 export type LeadIntent = "consultation" | "installation_request" | "unknown";
 
@@ -154,9 +165,15 @@ export interface LeadCaptureState {
     phone?: string;
     location_address?: string;
     affected_rooms_count?: number;
+    preferred_install_date?: string;
+    preferred_install_weekday?: string;
+    preferred_install_time?: string;
+    preferred_install_notes?: string;
   };
   /** Every message the customer sent during this capture (used for extraction). */
   rawMessages: string[];
+  /** Messages that may contain schedule preference (accumulated across turns). */
+  scheduleRawMessages: string[];
   startedAt: number;
   updatedAt: number;
 }
@@ -181,7 +198,13 @@ export interface LeadCaptureResult {
     phone: string;
     location_address?: string;
     affected_rooms_count?: number;
+    preferred_install_date?: string | null;
+    preferred_install_weekday?: string | null;
+    preferred_install_time?: string | null;
+    preferred_install_notes?: string | null;
   };
+  scheduleResult?: ScheduleExtractResult;
+  scheduleFollowup?: "ask" | "clarify" | "saved" | "none";
 }
 
 function normLang(lang: string): "ro" | "ru" | "en" {
@@ -213,7 +236,14 @@ export function isLateContactComplaint(text: string): boolean {
     );
 
   // "Nobody called" is enough. "60 min/passed/waiting" is enough when it's a status complaint.
-  return mentionsNoContact || (mentionsWaitOrDelay && (explicitTimingQuestion || mentionsNoContact || /(?:sunat|apel|call|звон|contact)/i.test(t))) || (mentionsWaitOrDelay && /\?/.test(t));
+  return (
+    mentionsNoContact ||
+    (mentionsWaitOrDelay &&
+      (explicitTimingQuestion ||
+        mentionsNoContact ||
+        /(?:sunat|apel|call|звон|contact)/i.test(t))) ||
+    (mentionsWaitOrDelay && /\?/.test(t))
+  );
 }
 
 export function buildLateContactReply(input: {
@@ -223,9 +253,11 @@ export function buildLateContactReply(input: {
 }): string {
   const l = normLang(input.lang);
   const sched = getScheduleContext();
-  const elapsed = typeof input.elapsedMinutes === "number" && Number.isFinite(input.elapsedMinutes)
-    ? Math.max(0, Math.floor(input.elapsedMinutes))
-    : null;
+  const elapsed =
+    typeof input.elapsedMinutes === "number" &&
+    Number.isFinite(input.elapsedMinutes)
+      ? Math.max(0, Math.floor(input.elapsedMinutes))
+      : null;
   const passed60 = elapsed != null ? elapsed >= 60 : true;
 
   const when = (() => {
@@ -306,6 +338,7 @@ export function startLeadCapture(
     lang: l,
     data: {},
     rawMessages: [],
+    scheduleRawMessages: [],
     startedAt: Date.now(),
     updatedAt: Date.now(),
   };
@@ -385,7 +418,9 @@ function fieldListMessage(l: "ro" | "ru" | "en", fields: LeadField[]): string {
       : l === "en"
         ? "Could you send everything in one message?"
         : "Mi le puteți trimite într-un singur mesaj?";
-  const numbered = fields.map((f, i) => `${i + 1}. ${FIELD_LABELS[l][f]}`).join("\n");
+  const numbered = fields
+    .map((f, i) => `${i + 1}. ${FIELD_LABELS[l][f]}`)
+    .join("\n");
   return `${intro}\n\n${numbered}\n\n${outro}`;
 }
 
@@ -620,6 +655,88 @@ export async function applyLeadCaptureInput(
       invalid.push("affected_rooms_count");
   }
 
+  // Installation-only: capture preferred date/time (optional, but validated when present).
+  let scheduleResult: ScheduleExtractResult | undefined;
+  let scheduleFollowup: LeadCaptureResult["scheduleFollowup"] = "none";
+  if (intent === "installation_request") {
+    const scheduleSignal =
+      looksLikeSchedulePreference(v) || state.scheduleRawMessages.length > 0;
+    if (v && (scheduleSignal || looksLikeSchedulePreference(v))) {
+      // accumulate schedule messages (keep small)
+      if (scheduleSignal) {
+        state.scheduleRawMessages.push(v.slice(0, 500));
+        if (state.scheduleRawMessages.length > 8)
+          state.scheduleRawMessages = state.scheduleRawMessages.slice(-8);
+      }
+    }
+    if (state.scheduleRawMessages.length > 0 || scheduleSignal) {
+      const msgs =
+        state.scheduleRawMessages.length > 0
+          ? state.scheduleRawMessages
+          : v
+            ? [v]
+            : [];
+      if (msgs.length > 0) {
+        try {
+          scheduleResult = await extractPreferredInstallSchedule({
+            messages: msgs,
+            lang: l,
+          });
+        } catch (e) {
+          console.error("[Lead] schedule extraction failed:", e);
+        }
+      }
+      if (scheduleResult) {
+        if (scheduleResult.status === "valid") {
+          state.data.preferred_install_date = scheduleResult.date || undefined;
+          state.data.preferred_install_weekday =
+            scheduleResult.weekday || undefined;
+          state.data.preferred_install_time = scheduleResult.time || undefined;
+          state.data.preferred_install_notes =
+            scheduleResult.notes || undefined;
+          scheduleFollowup = "saved";
+        } else if (scheduleResult.status === "no_preference") {
+          state.data.preferred_install_date = undefined;
+          state.data.preferred_install_weekday = undefined;
+          state.data.preferred_install_time = undefined;
+          state.data.preferred_install_notes =
+            scheduleResult.notes || "fara preferinta";
+          scheduleFollowup = "saved"; // explicit no-preference is a resolved state
+        } else if (
+          scheduleResult.status === "partial" ||
+          scheduleResult.status === "invalid"
+        ) {
+          // Try merge with previously saved schedule (e.g. user changed only the time).
+          const merged = mergeScheduleWithSaved(scheduleResult, {
+            date: state.data.preferred_install_date ?? null,
+            weekday: state.data.preferred_install_weekday ?? null,
+            time: state.data.preferred_install_time ?? null,
+          });
+          if (merged) {
+            state.data.preferred_install_date = merged.date || undefined;
+            state.data.preferred_install_weekday = merged.weekday || undefined;
+            state.data.preferred_install_time = merged.time || undefined;
+            state.data.preferred_install_notes = merged.notes || undefined;
+            scheduleResult = merged;
+            scheduleFollowup = "saved";
+          } else {
+            // keep partial date if deterministically valid in result (it may be set), but don't mark saved
+            if (scheduleResult.date && scheduleResult.weekday) {
+              state.data.preferred_install_date = scheduleResult.date;
+              state.data.preferred_install_weekday = scheduleResult.weekday;
+            }
+            if (scheduleResult.time)
+              state.data.preferred_install_time = scheduleResult.time;
+            scheduleFollowup = "clarify";
+          }
+        } else {
+          // not_schedule: ignore
+          scheduleFollowup = "none";
+        }
+      }
+    }
+  }
+
   const required = requiredFields(intent);
   const missing = required.filter(
     (f) => !state.data[f] && !invalid.includes(f),
@@ -627,11 +744,45 @@ export async function applyLeadCaptureInput(
 
   if (!missing.length && !invalid.length) {
     const done = complete(state);
+    // Attach schedule follow-up. Lead is still submitted (do not block on schedule).
+    if (intent === "installation_request") {
+      if (scheduleFollowup === "saved" && scheduleResult?.status === "valid") {
+        done.reply = `${done.reply}\n\n${buildScheduleSavedMessage(l, scheduleResult)}`;
+        done.scheduleFollowup = "saved";
+        done.scheduleResult = scheduleResult;
+      } else if (
+        scheduleFollowup === "saved" &&
+        scheduleResult?.status === "no_preference"
+      ) {
+        done.reply = `${done.reply}\n\n${buildScheduleNoPreferenceMessage(l)}`;
+        done.scheduleFollowup = "saved";
+        done.scheduleResult = scheduleResult;
+      } else if (scheduleFollowup === "clarify" && scheduleResult) {
+        done.reply = `${done.reply}\n\n${buildScheduleClarifyMessage(l, scheduleResult)}`;
+        done.scheduleFollowup = "clarify";
+        done.scheduleResult = scheduleResult;
+      } else {
+        // no schedule provided -> proactive ask
+        done.reply = `${done.reply}\n\n${buildScheduleAskMessage(l)}`;
+        done.scheduleFollowup = "ask";
+        done.scheduleResult = scheduleResult;
+      }
+    }
     return { ...done, extractor };
   }
 
+  // Required fields still missing. If user gave schedule info in same message, keep it (already accumulated)
+  // and gently include schedule clarification only when relevant; otherwise focus on missing contact fields.
+  let reply = missingReply(l, missing, invalid);
+  if (
+    intent === "installation_request" &&
+    scheduleFollowup === "clarify" &&
+    scheduleResult
+  ) {
+    reply = `${reply}\n\n${buildScheduleClarifyMessage(l, scheduleResult)}`;
+  }
   return {
-    reply: missingReply(l, missing, invalid),
+    reply,
     done: false,
     invalid: invalid.length > 0,
     missing,
@@ -641,6 +792,8 @@ export async function applyLeadCaptureInput(
       missing.includes("phone") || invalid.includes("phone")
         ? phoneQuickReply()
         : undefined,
+    scheduleResult,
+    scheduleFollowup,
   };
 }
 
@@ -692,6 +845,11 @@ function complete(state: LeadCaptureState): LeadCaptureResult {
     ...(intent === "installation_request"
       ? {
           location_address: state.data.location_address || "",
+          preferred_install_date: state.data.preferred_install_date ?? null,
+          preferred_install_weekday:
+            state.data.preferred_install_weekday ?? null,
+          preferred_install_time: state.data.preferred_install_time ?? null,
+          preferred_install_notes: state.data.preferred_install_notes ?? null,
         }
       : {}),
   };

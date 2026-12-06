@@ -46,6 +46,18 @@ import {
   type LeadIntent,
   type LeadCaptureState,
 } from "./lib/lead.js";
+import {
+  extractPreferredInstallSchedule,
+  looksLikeSchedulePreference,
+  buildScheduleAskMessage,
+  buildScheduleClarifyMessage,
+  buildScheduleSavedMessage,
+  buildScheduleUpdatedMessage,
+  buildScheduleNoPreferenceMessage,
+  formatScheduleForHuman,
+  mergeScheduleWithSaved,
+  type ScheduleExtractResult,
+} from "./lib/leadSchedule.js";
 import { decideLeadIntentFallback } from "./lib/leadIntentDecision.js";
 import { assessLeadQuality } from "./lib/leadQuality.js";
 import {
@@ -134,6 +146,35 @@ const leadContexts = new Map<
   { trigger_user_text: string; trigger_reasons: string[]; language: string }
 >();
 
+type PendingScheduleState = {
+  sessionId: string;
+  leadSubmissionId: number | null;
+  lang: "ro" | "ru" | "en";
+  rawMessages: string[];
+  lastResult?: ScheduleExtractResult;
+  updatedAt: number;
+};
+const pendingScheduleBySession = new Map<string, PendingScheduleState>();
+const PENDING_SCHEDULE_TTL_MS = 24 * 60 * 60 * 1000;
+
+function getPendingSchedule(sessionId: string): PendingScheduleState | null {
+  const s = pendingScheduleBySession.get(sessionId);
+  if (!s) return null;
+  if (Date.now() - s.updatedAt > PENDING_SCHEDULE_TTL_MS) {
+    pendingScheduleBySession.delete(sessionId);
+    return null;
+  }
+  return s;
+}
+
+function setPendingSchedule(sessionId: string, state: PendingScheduleState): void {
+  pendingScheduleBySession.set(sessionId, { ...state, updatedAt: Date.now() });
+}
+
+function clearPendingSchedule(sessionId: string): void {
+  pendingScheduleBySession.delete(sessionId);
+}
+
 function getLeadCapture(sessionId: string): LeadCaptureState | null {
   const s = leadCaptures.get(sessionId);
   if (!s) return null;
@@ -151,6 +192,10 @@ function clearLeadCapture(sessionId: string): void {
 type LeadSubmissionSnapshot = {
   id: number;
   created_at: string;
+  intent: string | null;
+  preferred_install_date: string | null;
+  preferred_install_weekday: string | null;
+  preferred_install_time: string | null;
 };
 
 const submittedLeadCache = new Map<
@@ -166,13 +211,27 @@ async function getLatestLeadSubmission(
   try {
     const row = await db
       .selectFrom("lead_submissions")
-      .select(["id", "created_at"])
+      .select([
+        "id",
+        "created_at",
+        "intent",
+        "preferred_install_date",
+        "preferred_install_weekday",
+        "preferred_install_time",
+      ] as any)
       .where("session_key", "=", sessionKey)
       .orderBy("created_at", "desc")
       .limit(1)
       .executeTakeFirst();
     const value = row
-      ? { id: Number(row.id), created_at: String(row.created_at) }
+      ? {
+          id: Number((row as any).id),
+          created_at: String((row as any).created_at),
+          intent: (row as any).intent ?? null,
+          preferred_install_date: (row as any).preferred_install_date ?? null,
+          preferred_install_weekday: (row as any).preferred_install_weekday ?? null,
+          preferred_install_time: (row as any).preferred_install_time ?? null,
+        }
       : null;
     submittedLeadCache.set(sessionKey, { at: Date.now(), value });
     return value;
@@ -192,6 +251,50 @@ async function hasSubmittedLead(sessionKey: string): Promise<boolean> {
 function markLeadSubmitted(sessionKey: string): void {
   // Invalidate so next read gets the real DB row (created_at/id).
   submittedLeadCache.delete(sessionKey);
+}
+
+async function updateLeadSubmissionSchedule(input: {
+  sessionKey: string;
+  leadSubmissionId: number;
+  date: string | null;
+  weekday: string | null;
+  time: string | null;
+  notes: string | null;
+}): Promise<void> {
+  const nowIso = new Date().toISOString();
+  const row = await db
+    .selectFrom("lead_submissions")
+    .select(["submitted_payload"])
+    .where("id", "=", input.leadSubmissionId)
+    .where("session_key", "=", input.sessionKey)
+    .executeTakeFirst();
+  let payload: any = {};
+  if (row?.submitted_payload) {
+    try { payload = JSON.parse(String((row as any).submitted_payload)); } catch { payload = {}; }
+  }
+  payload.preferred_install_schedule = {
+    date: input.date,
+    weekday: input.weekday,
+    time: input.time,
+    notes: input.notes,
+    updated_at: nowIso,
+  };
+  payload.updated_at = nowIso;
+  await db
+    .updateTable("lead_submissions")
+    .set({
+      preferred_install_date: input.date,
+      preferred_install_weekday: input.weekday,
+      preferred_install_time: input.time,
+      preferred_install_notes: input.notes,
+      preferred_install_updated_at: nowIso,
+      updated_at: nowIso,
+      submitted_payload: JSON.stringify(payload),
+    } as any)
+    .where("id", "=", input.leadSubmissionId)
+    .where("session_key", "=", input.sessionKey)
+    .execute();
+  submittedLeadCache.delete(input.sessionKey);
 }
 
 function getLeadElapsedMinutes(createdAt: string | null | undefined): number | null {
@@ -363,6 +466,7 @@ Timing guidance: ${timingHint}
 Rules: do NOT ask again for phone, name, address, room count, or any data already provided. Do NOT re-register the same request. Do NOT assume there is a system error or that the customer's data is incorrect.
 If the customer says "60 minutes passed / nobody called / still waiting": apologize briefly for the wait, confirm the request is already registered, explain that ~60 minutes is the usual response time (not a strict deadline) and a small delay can happen when specialists are busy, then give the schedule-aware expectation above. Keep it calm and reassuring.
 If the customer asks about timing/status/when we call, answer confidently and concretely using the timing guidance above. NEVER say "we cannot say", "we don't know the exact day", or anything uncertain/negative.
+Preferred installation schedule (installation requests only): if the customer gives or changes a preferred installation day/date/time, the system records/updates it on the existing request. Do not ask for personal data again. Do not confirm the slot — say the specialist will confirm the exact date/time by phone. Accept free-form input in one message or across messages.
 Do NOT repeat this status unless the customer asks about timing/status. If the customer asks a different question, answer it directly and helpfully, and stay available for other questions. Keep it natural, no repetition.`;
       })()
     : `No lead is registered/submitted in this session. No lead form is currently blocking the conversation. If a lead capture is in progress, answer the user's question first; do not repeat data requests.
@@ -529,6 +633,107 @@ async function processMessengerBuffer(psid: string): Promise<void> {
         }),
       );
       return;
+    }
+
+    // Post-submit installation schedule preference: update existing lead, no new lead, no personal data re-ask.
+    if (leadSubmitted && !activeCapture && latestLead && latestLead.intent === "installation_request") {
+      const pendingSchedule = getPendingSchedule(sessionId);
+      const scheduleLike = looksLikeSchedulePreference(cleaned);
+      if (pendingSchedule || scheduleLike) {
+        const languageSched = await detectLanguageSmart(cleaned);
+        const langSched = (languageSched === "ru" || languageSched === "en" ? languageSched : "ro") as "ro" | "ru" | "en";
+        const existingSchedule = (latestLead.preferred_install_date || latestLead.preferred_install_time)
+          ? {
+              date: latestLead.preferred_install_date,
+              weekday: latestLead.preferred_install_weekday,
+              time: latestLead.preferred_install_time,
+            }
+          : null;
+        const contextMessages: string[] = [];
+        if (existingSchedule) {
+          const parts = [existingSchedule.weekday, existingSchedule.date, existingSchedule.time].filter(Boolean).join(" ");
+          contextMessages.push(`[Programare preferată deja salvată: ${parts}]`);
+        }
+        const rawMessages = [...(pendingSchedule?.rawMessages || []), cleaned].slice(-8);
+        const scheduleResultRaw = await extractPreferredInstallSchedule({
+          messages: [...contextMessages, ...rawMessages],
+          lang: langSched,
+        });
+        let scheduleResult = scheduleResultRaw;
+        if (scheduleResult.status === "partial" || scheduleResult.status === "invalid") {
+          const merged = mergeScheduleWithSaved(scheduleResult, existingSchedule);
+          if (merged) scheduleResult = merged;
+        }
+
+        if (scheduleResult.status === "not_schedule") {
+          // Not a schedule message (LLM decided). If we were waiting, clear state and fall through.
+          if (pendingSchedule) clearPendingSchedule(sessionId);
+          // fall through to normal flow
+        } else {
+          let replySched = "";
+          if (scheduleResult.status === "valid") {
+            const hadExisting = !!(latestLead.preferred_install_date || latestLead.preferred_install_time);
+            await updateLeadSubmissionSchedule({
+              sessionKey: sessionId,
+              leadSubmissionId: latestLead.id,
+              date: scheduleResult.date,
+              weekday: scheduleResult.weekday,
+              time: scheduleResult.time,
+              notes: scheduleResult.notes,
+            });
+            clearPendingSchedule(sessionId);
+            replySched = hadExisting
+              ? buildScheduleUpdatedMessage(langSched, scheduleResult)
+              : buildScheduleSavedMessage(langSched, scheduleResult);
+          } else if (scheduleResult.status === "no_preference") {
+            await updateLeadSubmissionSchedule({
+              sessionKey: sessionId,
+              leadSubmissionId: latestLead.id,
+              date: null,
+              weekday: null,
+              time: null,
+              notes: scheduleResult.notes || "fara preferinta",
+            });
+            clearPendingSchedule(sessionId);
+            replySched = buildScheduleNoPreferenceMessage(langSched);
+          } else if (scheduleResult.status === "partial" || scheduleResult.status === "invalid") {
+            setPendingSchedule(sessionId, {
+              sessionId,
+              leadSubmissionId: latestLead.id,
+              lang: langSched,
+              rawMessages,
+              lastResult: scheduleResult,
+              updatedAt: Date.now(),
+            });
+            replySched = buildScheduleClarifyMessage(langSched, scheduleResult);
+          }
+
+          if (replySched) {
+            await appendMessage(sessionId, "user", cleaned, null).catch(() => {});
+            await appendMessage(sessionId, "assistant", replySched, process.env.CHAT_MODEL || null).catch(() => {});
+            await sendTextMessage(psid, replySched).catch((e) =>
+              console.error("[Lead] schedule update reply failed", {
+                psid: maskPsid(psid),
+                sessionId,
+                leadSubmissionId: latestLead.id,
+                ...errInfo(e),
+              }),
+            );
+            console.log("[Lead] schedule_update " + JSON.stringify({
+              ts: new Date().toISOString(),
+              psid: maskPsid(psid),
+              sessionId,
+              leadSubmissionId: latestLead.id,
+              status: scheduleResult.status,
+              date: scheduleResult.date,
+              weekday: scheduleResult.weekday,
+              time: scheduleResult.time,
+              reason: scheduleResult.reason,
+            }));
+            return;
+          }
+        }
+      }
     }
 
     if (activeCapture) {
@@ -1561,6 +1766,14 @@ async function handleLeadCaptureTurn(
           is_moldova_phone: quality.is_moldova_phone ? 1 : 0,
           address: result.submission.location_address ?? null,
           affected_rooms_count: result.submission.affected_rooms_count ?? null,
+          preferred_install_date: result.submission.preferred_install_date ?? null,
+          preferred_install_weekday: result.submission.preferred_install_weekday ?? null,
+          preferred_install_time: result.submission.preferred_install_time ?? null,
+          preferred_install_notes: result.submission.preferred_install_notes ?? null,
+          preferred_install_updated_at:
+            result.submission.preferred_install_date || result.submission.preferred_install_time
+              ? new Date().toISOString()
+              : null,
           trigger_user_text: ctx?.trigger_user_text ?? null,
           trigger_reasons: JSON.stringify(ctx?.trigger_reasons ?? []),
           source: "messenger_chat",
@@ -1570,8 +1783,16 @@ async function handleLeadCaptureTurn(
           quality_signals: JSON.stringify(quality.signals),
           quality_raw: quality.raw,
           is_real_quality: quality.verdict === "likely_real" ? 1 : 0,
-          submitted_payload: JSON.stringify(submittedPayload),
-        })
+          submitted_payload: JSON.stringify({
+            ...submittedPayload,
+            preferred_install_schedule: {
+              date: result.submission.preferred_install_date ?? null,
+              weekday: result.submission.preferred_install_weekday ?? null,
+              time: result.submission.preferred_install_time ?? null,
+              notes: result.submission.preferred_install_notes ?? null,
+            },
+          }),
+        } as any)
         .returning("id")
         .executeTakeFirst();
       console.log(
@@ -1598,6 +1819,26 @@ async function handleLeadCaptureTurn(
 
     clearLeadCapture(sessionId);
     leadContexts.delete(sessionId);
+
+    // Keep schedule follow-up alive after lead submission (installation only).
+    if (
+      result.submission?.intent === "installation_request" &&
+      (result.scheduleFollowup === "clarify" || result.scheduleFollowup === "ask")
+    ) {
+      const prev = getPendingSchedule(sessionId);
+      setPendingSchedule(sessionId, {
+        sessionId,
+        leadSubmissionId: null, // resolved by getLatestLeadSubmission on next turn
+        lang: state.lang,
+        rawMessages: (state.scheduleRawMessages && state.scheduleRawMessages.length > 0)
+          ? state.scheduleRawMessages.slice(-8)
+          : (prev?.rawMessages || []),
+        lastResult: result.scheduleResult,
+        updatedAt: Date.now(),
+      });
+    } else if (result.scheduleFollowup === "saved") {
+      clearPendingSchedule(sessionId);
+    }
 
     // If the customer bundled an extra question/note with the data that
     // completed capture, confirm the lead (deterministic) AND answer it.
