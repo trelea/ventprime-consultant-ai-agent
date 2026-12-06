@@ -1,5 +1,5 @@
 import crypto from "node:crypto";
-import type { LeadIntent } from "./lead.js";
+import { getScheduleContext, type LeadIntent } from "./lead.js";
 
 const FORM_TTL_MS = 24 * 60 * 60 * 1000;
 
@@ -100,14 +100,15 @@ const COPY = {
     introInstallation: "Lăsați datele dvs. pentru cererea de instalare.",
     fullName: "Nume complet",
     phone: "Număr de telefon",
-    address: "Adresă",
+    location_address: "Localitatea și adresa (complet)",
     rooms: "Număr camere cu probleme (umiditate/condens/mucegai)",
     submit: "Trimite",
     required: "Completați toate câmpurile obligatorii.",
     invalidPhone: "Introduceți un număr de telefon valid.",
     invalidRooms: "Introduceți un număr valid de camere (minim 1).",
     successTitle: "Mulțumim!",
-    successBody: "Am primit datele dvs. Vă vom contacta în curând.",
+    successBody:
+      "Am primit datele dvs. Programul consultanților: luni–sâmbătă, 09:00–20:00 (duminica nu lucrăm). Vă contactăm în decurs de 60 de minute; dacă ați trimis solicitarea în afara programului, vă contactăm în următorul interval de lucru.",
     expiredTitle: "Link invalid sau expirat",
     expiredBody: "Vă rugăm să cereți un link nou în chat.",
   },
@@ -119,14 +120,15 @@ const COPY = {
     introInstallation: "Оставьте свои данные для заявки на установку.",
     fullName: "Имя и фамилия",
     phone: "Номер телефона",
-    address: "Адрес",
+    location_address: "Населённый пункт и адрес (полностью)",
     rooms: "Количество комнат с проблемой (влажность/конденсат/плесень)",
     submit: "Отправить",
     required: "Пожалуйста, заполните все обязательные поля.",
     invalidPhone: "Введите корректный номер телефона.",
     invalidRooms: "Введите корректное количество комнат (минимум 1).",
     successTitle: "Спасибо!",
-    successBody: "Мы получили ваши данные и скоро свяжемся с вами.",
+    successBody:
+      "Мы получили ваши данные. График консультантов: понедельник–суббота, 09:00–20:00 (воскресенье — выходной). Свяжемся в течение 60 минут; если заявка вне графика — в ближайший рабочий интервал.",
     expiredTitle: "Ссылка недействительна или истекла",
     expiredBody: "Пожалуйста, запросите новую ссылку в чате.",
   },
@@ -138,14 +140,15 @@ const COPY = {
     introInstallation: "Leave your details for an installation request.",
     fullName: "Full name",
     phone: "Phone number",
-    address: "Address",
+    location_address: "City/locality and full address",
     rooms: "Number of rooms with issues (humidity/condensation/mold)",
     submit: "Send",
     required: "Please fill in all required fields.",
     invalidPhone: "Please enter a valid phone number.",
     invalidRooms: "Please enter a valid number of rooms (minimum 1).",
     successTitle: "Thank you!",
-    successBody: "We received your details and will contact you soon.",
+    successBody:
+      "We received your details. Consultants’ working hours: Monday–Saturday, 09:00–20:00 (closed on Sunday). We’ll contact you within 60 minutes; if submitted outside hours, we’ll contact you in the next working interval.",
     expiredTitle: "Invalid or expired link",
     expiredBody: "Please request a new link in the chat.",
   },
@@ -154,7 +157,7 @@ const COPY = {
 export interface LeadFormData {
   full_name: string;
   phone: string;
-  address?: string;
+  location_address?: string;
   affected_rooms_count?: number;
 }
 
@@ -171,7 +174,7 @@ export function validateLeadForm(
   const phone = String(input.phone ?? "")
     .trim()
     .slice(0, 40);
-  const address = String(input.address ?? "")
+  const location_address = String(input.location_address ?? input.address ?? "")
     .trim()
     .replace(/\s+/g, " ")
     .slice(0, 240);
@@ -183,13 +186,18 @@ export function validateLeadForm(
     return { ok: false, error: "invalidPhone" };
 
   if (intent === "installation_request") {
-    if (!address || !roomsRaw) return { ok: false, error: "required" };
+    if (!location_address || !roomsRaw) return { ok: false, error: "required" };
     const n = Number(roomsRaw);
     if (!Number.isInteger(n) || n < 1 || n > 50)
       return { ok: false, error: "invalidRooms" };
     return {
       ok: true,
-      data: { full_name, phone: phoneNorm, address, affected_rooms_count: n },
+      data: {
+        full_name,
+        phone: phoneNorm,
+        location_address,
+        affected_rooms_count: n,
+      },
     };
   }
   return { ok: true, data: { full_name, phone: phoneNorm } };
@@ -209,7 +217,7 @@ export function renderLeadFormPage(opts: {
   const v = opts.values || {};
   const nameVal = esc(v.full_name ?? opts.payload.name ?? "");
   const phoneVal = esc(v.phone ?? "");
-  const addrVal = esc(v.address ?? "");
+  const locVal = esc(v.location_address ?? v.address ?? "");
   const roomsVal = esc(v.affected_rooms_count ?? "");
   const errMsg = opts.error ? t[opts.error] : "";
 
@@ -246,8 +254,8 @@ export function renderLeadFormPage(opts: {
       ${
         isInstall
           ? `
-      <label for="address">${esc(t.address)} *</label>
-      <input id="address" name="address" type="text" required maxlength="240" value="${addrVal}" autocomplete="street-address" />
+      <label for="location_address">${esc(t.location_address)} *</label>
+      <input id="location_address" name="location_address" type="text" required maxlength="240" value="${locVal}" autocomplete="street-address" />
       <label for="affected_rooms_count">${esc(t.rooms)} *</label>
       <input id="affected_rooms_count" name="affected_rooms_count" type="number" min="1" max="50" required value="${roomsVal}" />
       `
@@ -261,13 +269,49 @@ export function renderLeadFormPage(opts: {
 </html>`;
 }
 
+function successBodyFor(lang: "ro" | "ru" | "en"): string {
+  const s = getScheduleContext();
+  if (lang === "ru") {
+    if (s.inHours)
+      return "Мы получили ваши данные. Передали команде — в течение 60 минут вам перезвонят для подтверждения.";
+    if (s.isSunday)
+      return "Мы получили ваши данные. Передали команде — в понедельник вам перезвонят для подтверждения.";
+    if (s.isSaturday && s.hour >= 20)
+      return "Мы получили ваши данные. Передали команде — в понедельник вам перезвонят для подтверждения.";
+    if (s.hour >= 20)
+      return "Мы получили ваши данные. Передали команде — завтра вам перезвонят для подтверждения.";
+    return "Мы получили ваши данные. Передали команде — сегодня вам перезвонят, как только консультант будет на связи.";
+  }
+  if (lang === "en") {
+    if (s.inHours)
+      return "We received your details. We’ve passed them to the team, and we’ll call you within 60 minutes to confirm.";
+    if (s.isSunday)
+      return "We received your details. We’ve passed them to the team, and we’ll call you on Monday to confirm.";
+    if (s.isSaturday && s.hour >= 20)
+      return "We received your details. We’ve passed them to the team, and we’ll call you on Monday to confirm.";
+    if (s.hour >= 20)
+      return "We received your details. We’ve passed them to the team, and we’ll call you tomorrow to confirm.";
+    return "We received your details. We’ve passed them to the team, and we’ll call you later today as soon as a consultant is available.";
+  }
+  if (s.inHours)
+    return "Am primit datele dvs. Le-am transmis echipei și vă sunăm în decurs de 60 de minute pentru confirmare.";
+  if (s.isSunday)
+    return "Am primit datele dvs. Le-am transmis echipei, iar luni vă sunăm pentru confirmare.";
+  if (s.isSaturday && s.hour >= 20)
+    return "Am primit datele dvs. Le-am transmis echipei, iar luni vă sunăm pentru confirmare.";
+  if (s.hour >= 20)
+    return "Am primit datele dvs. Le-am transmis echipei, iar mâine vă sunăm pentru confirmare.";
+  return "Am primit datele dvs. Le-am transmis echipei și vă sunăm astăzi, de cum un consultant este disponibil.";
+}
+
 export function renderLeadSuccessPage(langInput: string): string {
   const lang = normLang(langInput);
   const t = COPY[lang];
+  const body = successBodyFor(lang);
   return `<!doctype html><html lang="${lang}"><head><meta charset="utf-8"/><meta name="viewport" content="width=device-width, initial-scale=1"/>
   <title>${esc(t.successTitle)} - VentPrime</title>
   <style>body{font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;background:#f6f7f9;margin:0;padding:24px;color:#1f2937}.card{max-width:560px;margin:0 auto;background:#fff;border-radius:14px;padding:28px;box-shadow:0 6px 24px rgba(0,0,0,.08);text-align:center}h1{margin:0 0 10px;color:#0f5132}p{margin:0;color:#4b5563;line-height:1.5}</style></head>
-  <body><div class="card"><h1>${esc(t.successTitle)}</h1><p>${esc(t.successBody)}</p></div></body></html>`;
+  <body><div class="card"><h1>${esc(t.successTitle)}</h1><p>${esc(body)}</p></div></body></html>`;
 }
 
 export function renderLeadErrorPage(langInput: string): string {

@@ -1,4 +1,10 @@
-import { chatComplete, type ChatMessage } from "./chat.js";
+import { getChoice, getNoul } from "./decisions/answers.js";
+import { submitDecisions } from "./decisions/client.js";
+import type {
+  ChoiceQuestion,
+  DecisionsRequest,
+  NoulQuestion,
+} from "./decisions/types.js";
 
 export interface MediaDecisionInput {
   language: string;
@@ -29,114 +35,56 @@ export interface MediaDecision {
   user_caption: string;
 }
 
-function extractJson(text: string): any | null {
-  const cleaned = text
-    .replace(/```json\s*/gi, "")
-    .replace(/```\s*/g, "")
-    .trim();
-  const m = cleaned.match(/\{[\s\S]*\}/);
+const NO_MEDIA: MediaDecision = {
+  send_media: false,
+  group_ids: [],
+  max_assets: 0,
+  reason: "no_media",
+  user_caption: "",
+};
+
+function groupKey(groupId: number): string {
+  return `g_${groupId}`;
+}
+
+function parseGroupKey(key: string): number | null {
+  const m = /^g_(\d+)$/.exec(key);
   if (!m) return null;
-  try {
-    return JSON.parse(m[0]);
-  } catch {
-    // try to salvage truncated/simple cases by trimming trailing commas
-    try {
-      const fixed = m[0].replace(/,\s*([}\]])/g, "$1");
-      return JSON.parse(fixed);
-    } catch {
-      return null;
-    }
-  }
+  const n = Number(m[1]);
+  return Number.isFinite(n) ? n : null;
 }
 
-function normalizeDecision(
-  parsed: any,
-  input: MediaDecisionInput,
-): MediaDecision | null {
-  if (!parsed || typeof parsed !== "object") return null;
-  const allowed = new Set(input.candidates.map((c) => c.group_id));
-  const groupIds = Array.isArray(parsed.group_ids)
-    ? parsed.group_ids
-        .map((x: any) => Number(x))
-        .filter((x: number) => allowed.has(x))
-        .slice(0, 2)
-    : [];
-  const maxAssetsRaw = Number(parsed.max_assets);
-  const maxAssets =
-    maxAssetsRaw === 1
-      ? 1
-      : maxAssetsRaw === 2
-        ? 2
-        : groupIds.length > 0
-          ? 1
-          : 0;
-  const send =
-    Boolean(parsed.send_media) && groupIds.length > 0 && maxAssets > 0;
+function captionFor(language: string, titles: string[]): string {
+  const title = titles.filter(Boolean).slice(0, 2).join(" / ");
+  const l = (language || "ro").toLowerCase();
+  if (l === "ru") {
+    return title ? `Вот пример: ${title}.` : "Вот пример, как это выглядит.";
+  }
+  if (l === "en") {
+    return title ? `Here is an example: ${title}.` : "Here is an example.";
+  }
+  // Romanian (default)
+  return title ? `Iată un exemplu: ${title}.` : "Iată un exemplu.";
+}
+
+function buildState(input: MediaDecisionInput) {
   return {
-    send_media: send,
-    group_ids: send ? groupIds : [],
-    max_assets: send ? maxAssets : 0,
-    reason:
-      typeof parsed.reason === "string"
-        ? parsed.reason.slice(0, 160)
-        : "llm_decision",
-    user_caption:
-      send && typeof parsed.user_caption === "string"
-        ? parsed.user_caption.trim().slice(0, 160)
-        : "",
-  };
-}
-
-export async function decideMediaSend(
-  input: MediaDecisionInput,
-): Promise<MediaDecision> {
-  if (input.candidates.length === 0) {
-    return {
-      send_media: false,
-      group_ids: [],
-      max_assets: 0,
-      reason: "no_candidates",
-      user_caption: "",
-    };
-  }
-
-  const system = `You are the media-decision brain for a VentPrime Messenger consultant.
-Decide if an example photo should be attached now. Act like a helpful, real consultant: proactive and natural (not pushy, not robotic). Return ONLY valid JSON.
-JSON shape:
-{"send_media":boolean,"group_ids":[number],"max_assets":0|1|2,"reason":"short","user_caption":"short natural caption in user's language or empty"}
-
-You must decide based on:
-- user intention (what they asked for now)
-- user sentiment/emotion (worried, frustrated, skeptical, curious, neutral, rushed)
-- conversation path/stage (greeting, discovery, problem explained, proof requested, pricing, booking, follow-up)
-- whether a visual example would genuinely help this exact moment (build trust, clarify, show what we mean)
-- what was already sent (do not repeat unless user explicitly asks)
-
-Rules:
-- Use only group_ids from candidates.
-- Max 2 assets total (prefer 1 when enough).
-- Be proactive: send when a relevant candidate clearly matches the topic (KIV/valve/what's included/price, mold/condensation/humidity, installation/drilling/wall hole, final result) and seeing it would help — even if the user did not explicitly ask for a photo.
-- Also send when the user asked to see photos/examples/how something looks, or confirmed they want to see (e.g. "da", "ok", "arată", "trimite", "aratami", "show") after the assistant offered/showed context.
-- If the user asks again for the same thing/example/photo (even if already_sent=true), SEND IT AGAIN. Do not refuse or avoid resending.
-- Avoid proactively resending an already_sent=true group when the user did NOT ask for it again (to avoid spam). But if they asked, resend.
-- Do not send when the user is asking for consultation/booking/call/contact/offer or is in a lead/contact-data collection stage (e.g. "vreau o consultatie", "suna-ma", "vreau oferta"). No photos in that final funnel step.
-- Do not send when it would feel random, off-topic, or there is no relevant candidate.
-- If you send, user_caption must be a short natural line in the SAME language as the user (warm, human, e.g. "Iată cum arată..." / "Вот как выглядит..."). No links.
-- If you do not send, user_caption must be empty string.
-- No markdown, no extra text, JSON only.`;
-
-  const user = {
+    role: "VentPrime Messenger consultant media decision",
     language: input.language,
-    userText: input.userText.slice(0, 800),
-    assistantReply: input.assistantReply.slice(0, 800),
-    recentMessages: input.recentMessages.slice(-8),
-    alreadySent: input.alreadySent.slice(-5),
+    user_text: input.userText.slice(0, 1200),
+    assistant_reply: input.assistantReply.slice(0, 800),
+    recent_messages: input.recentMessages.slice(-8).map((m) => ({
+      role: m.role,
+      content: String(m.content ?? "").slice(0, 500),
+    })),
+    already_sent: input.alreadySent.slice(-8),
     candidates: input.candidates.map((c) => ({
       group_id: c.group_id,
+      key: groupKey(c.group_id),
       slug: c.slug,
       title: c.title,
       description: c.description.slice(0, 280),
-      score: Number(c.score.toFixed(3)),
+      retrieval_score: Number(c.score.toFixed(3)),
       already_sent: Boolean(c.already_sent),
       assets: c.assets.map((a) => ({
         id: a.id,
@@ -144,54 +92,149 @@ Rules:
         language: a.language,
       })),
     })),
+    rules: [
+      "Use only candidate groups.",
+      "Max 2 assets total. Prefer 1 when enough.",
+      "Initial system presentation / what is the valve / how it looks / price+kit: prefer up to 2 photos total (one installed example like two valves on same wall, and one KIV valve/kit). No mold/problem photos in this case.",
+      "Drilling/dust/damage/wall hole/process question: prefer clean drilling/process group.",
+      "Mold/condensation/humidity problem topic: prefer the most relevant mold/condensation example (1 photo) unless user asked for more.",
+      "Be proactive when a relevant candidate clearly matches and seeing it would help, even if user did not explicitly ask.",
+      "Send when user asked to see photos/examples/how it looks, or confirmed after an offer (da/ok/arată/trimite/show etc.).",
+      "If user asks again for the same thing/example/photo even if already_sent=true, SEND IT AGAIN.",
+      "Avoid proactively resending an already_sent=true group when user did NOT ask again.",
+      "Do NOT send during consultation/booking/call/contact/offer/lead-contact-data collection stage. No photos in that final funnel step.",
+      "Do not send when random/off-topic or no relevant candidate.",
+    ],
+  };
+}
+
+function buildQuestions(
+  input: MediaDecisionInput,
+): Record<string, NoulQuestion | ChoiceQuestion> {
+  const criteria: Record<string, string> = {
+    none: "No media should be sent now.",
+  };
+  for (const c of input.candidates) {
+    const sent = c.already_sent ? " [ALREADY_SENT]" : "";
+    criteria[groupKey(c.group_id)] =
+      `${c.title} (slug=${c.slug}, score=${c.score.toFixed(3)})${sent}. ${c.description.slice(0, 180)}`.slice(
+        0,
+        300,
+      );
+  }
+
+  return {
+    send_media: {
+      type: "noul",
+      instructions:
+        "Should VentPrime attach an example photo/video now? True when a relevant candidate clearly helps this exact moment (trust/clarify/show example) or user asked/confirmed seeing an example. False when off-topic, no relevant candidate, would feel random, or user is in consultation/booking/call/contact/offer/lead-contact-data collection stage. Resend is allowed when user asked again for same thing even if already_sent.",
+      criteria: {
+        true: "A relevant visual example should be attached now.",
+        false: "No media should be attached now.",
+      },
+    },
+    primary_group: {
+      type: "choice",
+      instructions:
+        "Pick the single best media group to send now (or none). Respect topic rules (intro/price/kit => installed example or kit; drilling/process => drilling/process; mold/humidity => mold/condensation). Prefer not-yet-sent unless user asked to resend.",
+      criteria,
+    },
+    secondary_group: {
+      type: "choice",
+      instructions:
+        "Pick an optional second media group to send now (or none). Only choose a second group when it adds real value and total assets should be 2 (e.g. intro/price/kit: installed example + KIV valve/kit). Never pick the same as primary. Choose none when one asset is enough.",
+      criteria,
+    },
+    asset_count: {
+      type: "choice",
+      instructions:
+        "How many media assets should be attached total right now? Prefer 1 when enough. Use 2 only for intro/price/kit initial presentation (installed example + KIV kit) or when user clearly asked for more and it is helpful. Use 0 when no media should be sent.",
+      criteria: {
+        "0": "Send no assets.",
+        "1": "Send 1 asset.",
+        "2": "Send 2 assets total.",
+      },
+    },
+  };
+}
+
+function normalizeCount(v: string | undefined): 0 | 1 | 2 {
+  if (v === "1") return 1;
+  if (v === "2") return 2;
+  return 0;
+}
+
+export async function decideMediaSend(
+  input: MediaDecisionInput,
+): Promise<MediaDecision> {
+  if (input.candidates.length === 0) {
+    return { ...NO_MEDIA, reason: "no_candidates" };
+  }
+
+  const req: DecisionsRequest = {
+    model: process.env.DECISIONS_MODEL || "typesafe/jev-1.14",
+    state: buildState(input),
+    questions: buildQuestions(input),
   };
 
-  const messages: ChatMessage[] = [
-    { role: "system", content: system },
-    { role: "user", content: JSON.stringify(user) },
-  ];
-
   try {
-    const raw = await chatComplete(messages);
-    const parsed = extractJson(raw);
-    const normalized = normalizeDecision(parsed, input);
-    if (normalized) return normalized;
+    const res = await submitDecisions(req);
+    const sendAnswer = getNoul(res.answers, "send_media");
+    const primary = getChoice(res.answers, "primary_group");
+    const secondary = getChoice(res.answers, "secondary_group");
+    const countAnswer = getChoice(res.answers, "asset_count");
 
-    console.error("[MediaDecision] invalid_json raw:", raw.slice(0, 500));
+    // Fail closed: missing/refusal/wrong type on the main gate => no media.
+    if (!sendAnswer) {
+      console.warn("[MediaDecision] missing send_media answer", {
+        id: res.id,
+        model: res.model,
+      });
+      return { ...NO_MEDIA, reason: "decision_missing_send_media" };
+    }
 
-    // One retry with stricter instruction.
-    const retryMessages: ChatMessage[] = [
-      ...messages,
-      { role: "assistant", content: raw.slice(0, 1000) },
-      {
-        role: "user",
-        content: "Return ONLY valid JSON object. No markdown, no explanation.",
-      },
-    ];
-    const raw2 = await chatComplete(retryMessages);
-    const parsed2 = extractJson(raw2);
-    const normalized2 = normalizeDecision(parsed2, input);
-    if (normalized2) return normalized2;
+    const sendProb = sendAnswer.noul;
+    const wantsSend = sendProb >= 0.5;
+    const requestedCount = normalizeCount(countAnswer?.choice);
 
-    console.error(
-      "[MediaDecision] invalid_json retry raw:",
-      raw2.slice(0, 500),
-    );
+    const allowed = new Map(input.candidates.map((c) => [c.group_id, c]));
+    const picked: number[] = [];
+
+    const primaryId = primary ? parseGroupKey(primary.choice) : null;
+    const secondaryId = secondary ? parseGroupKey(secondary.choice) : null;
+
+    if (primaryId && allowed.has(primaryId)) picked.push(primaryId);
+    if (secondaryId && secondaryId !== primaryId && allowed.has(secondaryId)) {
+      picked.push(secondaryId);
+    }
+
+    // If model said send but gave no usable group, fail closed.
+    if (!wantsSend || requestedCount === 0 || picked.length === 0) {
+      return {
+        ...NO_MEDIA,
+        reason: !wantsSend
+          ? "decision_no_send"
+          : requestedCount === 0
+            ? "decision_zero_assets"
+            : "decision_no_group",
+      };
+    }
+
+    const maxAssets = Math.max(1, Math.min(2, requestedCount, 2));
+    const groupIds = picked.slice(0, 2);
+    const titles = groupIds
+      .map((id) => allowed.get(id)?.title)
+      .filter((t): t is string => Boolean(t));
+
     return {
-      send_media: false,
-      group_ids: [],
-      max_assets: 0,
-      reason: "invalid_json",
-      user_caption: "",
+      send_media: true,
+      group_ids: groupIds,
+      max_assets: maxAssets,
+      reason: `decisions_api:${res.provider || "unknown"}:p=${sendProb.toFixed(3)}`,
+      user_caption: captionFor(input.language, titles),
     };
   } catch (err) {
     console.error("media decision failed:", err);
-    return {
-      send_media: false,
-      group_ids: [],
-      max_assets: 0,
-      reason: "decision_error",
-      user_caption: "",
-    };
+    return { ...NO_MEDIA, reason: "decision_error" };
   }
 }

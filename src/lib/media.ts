@@ -120,10 +120,30 @@ function topicBoost(slug: string, queryText: string): number {
     "final",
   );
 
+  const wantsSystemLook = has(
+    "cum arata",
+    "как выглядит",
+    "how does it look",
+    "how it looks",
+    "show",
+    "arata",
+    "покажи",
+    "пример",
+    "exemplu",
+    "photo",
+    "foto",
+    "poza",
+    "imagine",
+    "sistem",
+    "sistema",
+    "system",
+  );
+
   if (slug.includes("kiv_125")) {
     if (wantsKiv) boost += 0.18;
     if (has("pret", "price", "cost", "цен", "сколько", "1500", "3000"))
       boost += 0.06;
+    if (wantsSystemLook) boost += 0.05;
   }
   if (slug.includes("clean_core_drilling")) {
     if (wantsHole) boost += 0.18;
@@ -134,6 +154,13 @@ function topicBoost(slug: string, queryText: string): number {
     if (wantsInstall || wantsResult) boost += 0.1;
     if (has("dormitor", "camera", "спаль", "детск", "bedroom", "nursery"))
       boost += 0.05;
+    if (wantsKiv && wantsSystemLook) boost += 0.14;
+    if (
+      wantsKiv &&
+      (has("instalat", "установ", "installed", "perete", "стен", "wall") ||
+        wantsSystemLook)
+    )
+      boost += 0.06;
   }
   if (
     slug.includes("mold") ||

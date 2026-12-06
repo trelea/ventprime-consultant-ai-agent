@@ -53,7 +53,7 @@ export async function getSessionCustomerName(
 
 export async function loadThread(
   sessionKey: string,
-  limit = 6,
+  limit = 14,
 ): Promise<ChatMessage[]> {
   const session = await db
     .selectFrom("chat_sessions")

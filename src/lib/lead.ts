@@ -1,3 +1,11 @@
+import {
+  extractLeadFields,
+  requiredFields,
+  type ExtractedFields,
+  type ExtractIntent,
+  type LeadField,
+} from "./leadExtract.js";
+
 export type LeadIntent = "consultation" | "installation_request" | "unknown";
 
 export interface LeadDecision {
@@ -24,6 +32,15 @@ const RE = {
     /(?:\bvreau\b|\bdoresc\b|ma intereseaza|mă interesează|sunt interesat|sunt interesata|interesat|interesata|as dori|aș dori|cum procedam|cum procedăm|pasii urmatori|pașii următori|\bwhen can\b|\bi want\b|\bi need\b|\bwe need\b|\binterested\b|\bready\b|let's do it|хочу|мне нужно|интересует|готов|как заказать|как записаться)/i,
   contactRequest:
     /(?:contactati-?ma|contacteaza-?ma|contactează-mă|contactați-mă|vreau sa fiu contactat|vreau să fiu contactat|luati legatura|luați legătura|contact me|get in touch|reach me|свяжитесь со мной|свяжитесь|напишите мне)/i,
+  // Short affirmative/continue replies (used only with conversation context).
+  affirmative:
+    /^(?:da|dap|daa|daaa|ok|okay|okey|sigur|bine|desigur|perfect|super|hai|hai sa|hai să|hai sa continuam|hai să continuăm|continuam|continuăm|mergem|mergem mai departe|vreau|da vreau|da sigur|da hai|da hai sa continuam|da hai să continuăm|yes|yeah|yep|sure|go ahead|let'?s do it|let'?s continue|continue|да|ок|хорошо|конечно|давай|продолжим|хочу|ага)\b[!.,\s]*$/i,
+  assistantOfferConsultation:
+    /(?:consultatie|consultație|consultare|programare|consultation|консультац|запис)/i,
+  assistantOfferInstallation:
+    /(?:instalare|montaj|cerere.*instal|installation request|установк|монтаж|заявк)/i,
+  assistantOfferNextStep:
+    /(?:mergem mai departe|continuam|continuăm|dori[țt]i|doriti|vrei|vreti|vreți|program|consulta|instal|next step|shall we|would you like|хотите|давайте|перейд)/i,
 };
 
 function has(re: RegExp, text: string): boolean {
@@ -33,10 +50,13 @@ function has(re: RegExp, text: string): boolean {
 export function detectLeadIntent(input: {
   userText: string;
   assistantReply?: string;
+  /** Previous assistant message in the thread (before current turn). */
+  previousAssistantText?: string;
   language?: string;
 }): LeadDecision {
   const user = (input.userText || "").trim();
   const reply = (input.assistantReply || "").trim();
+  const prevAssistant = (input.previousAssistantText || "").trim();
   const both = `${user}\n${reply}`;
   const reasons: string[] = [];
 
@@ -68,7 +88,31 @@ export function detectLeadIntent(input: {
     intent = "consultation";
   else if (has(RE.installation, user)) intent = "installation_request";
 
+  // Context-aware confirmation: user said "da/ok/continuăm" right after the
+  // assistant offered a consultation/installation/next step. This must start
+  // capture (the LLM must not improvise the data request).
+  const prevOfferedConsult =
+    !!prevAssistant && has(RE.assistantOfferConsultation, prevAssistant);
+  const prevOfferedInstall =
+    !!prevAssistant && has(RE.assistantOfferInstallation, prevAssistant);
+  const prevOfferedNextStep =
+    !!prevAssistant && has(RE.assistantOfferNextStep, prevAssistant);
+  const isAffirmative = has(RE.affirmative, user);
+  const affirmativeToOffer =
+    isAffirmative &&
+    (prevOfferedConsult || prevOfferedInstall || prevOfferedNextStep);
+  if (affirmativeToOffer) {
+    reasons.push("affirmative_to_offer");
+    if (intent === "unknown") {
+      intent =
+        prevOfferedInstall && !prevOfferedConsult
+          ? "installation_request"
+          : "consultation";
+    }
+  }
+
   const isLead =
+    affirmativeToOffer ||
     has(RE.contactRequest, user) ||
     has(RE.consultation, user) ||
     has(RE.installation, user) ||
@@ -89,19 +133,17 @@ export function detectLeadIntent(input: {
     intent === "unknown" &&
     (has(RE.contactRequest, user) ||
       explicitContactRequest ||
-      has(RE.intent, user))
+      has(RE.intent, user) ||
+      affirmativeToOffer)
   ) {
     reasons.push("lead_intent_needs_clarification");
   }
   return { isLead, intent, reasons, explicitContactRequest };
 }
 
-export type CaptureStep =
-  | "awaiting_intent"
-  | "awaiting_name"
-  | "awaiting_phone"
-  | "awaiting_address"
-  | "awaiting_rooms";
+// One-shot capture: after the intent is known we ask for ALL data at once and
+// accept it in one message or across several messages.
+export type CaptureStep = "awaiting_intent" | "collecting";
 
 export interface LeadCaptureState {
   intent: LeadIntent;
@@ -110,9 +152,11 @@ export interface LeadCaptureState {
   data: {
     full_name?: string;
     phone?: string;
-    address?: string;
+    location_address?: string;
     affected_rooms_count?: number;
   };
+  /** Every message the customer sent during this capture (used for extraction). */
+  rawMessages: string[];
   startedAt: number;
   updatedAt: number;
 }
@@ -121,6 +165,11 @@ export interface LeadCaptureResult {
   reply: string;
   done: boolean;
   invalid?: boolean;
+  /** Required fields still not provided. */
+  missing?: LeadField[];
+  /** Fields provided but rejected by validation. */
+  invalidFields?: LeadField[];
+  extractor?: "llm" | "fallback";
   quickReplies?: Array<{
     content_type: "text" | "user_phone_number";
     title?: string;
@@ -130,7 +179,7 @@ export interface LeadCaptureResult {
     intent: "consultation" | "installation_request";
     full_name: string;
     phone: string;
-    address?: string;
+    location_address?: string;
     affected_rooms_count?: number;
   };
 }
@@ -154,9 +203,10 @@ export function startLeadCapture(
   const l = normLang(lang);
   const state: LeadCaptureState = {
     intent,
-    step: intent === "unknown" ? "awaiting_intent" : "awaiting_name",
+    step: intent === "unknown" ? "awaiting_intent" : "collecting",
     lang: l,
     data: {},
+    rawMessages: [],
     startedAt: Date.now(),
     updatedAt: Date.now(),
   };
@@ -166,16 +216,141 @@ export function startLeadCapture(
   return { state, prompt: promptForStep(state) };
 }
 
+const FIELD_LABELS: Record<"ro" | "ru" | "en", Record<LeadField, string>> = {
+  ro: {
+    full_name: "numele și prenumele",
+    phone: "numărul de telefon",
+    location_address: "localitatea și adresa (complet)",
+    affected_rooms_count:
+      "numărul de camere cu probleme (umiditate/condens/mucegai)",
+  },
+  ru: {
+    full_name: "имя и фамилию",
+    phone: "номер телефона",
+    location_address: "населённый пункт и адрес (полностью)",
+    affected_rooms_count:
+      "количество комнат с проблемой (влажность/конденсат/плесень)",
+  },
+  en: {
+    full_name: "your full name",
+    phone: "your phone number",
+    location_address: "your city/locality and full address",
+    affected_rooms_count:
+      "number of rooms with problems (humidity/condensation/mold)",
+  },
+};
+
+function fieldListMessage(l: "ro" | "ru" | "en", fields: LeadField[]): string {
+  // Keep it short and end with one clear ask.
+  if (fields.length === 1) {
+    const f = fields[0];
+    if (f === "phone") {
+      return l === "ru"
+        ? "Отлично. Какой номер телефона для связи?"
+        : l === "en"
+          ? "Great. What phone number can we reach you at?"
+          : "Perfect. La ce număr de telefon vă putem contacta?";
+    }
+    if (f === "full_name") {
+      return l === "ru"
+        ? "Хорошо. Как вас зовут (имя и фамилия)?"
+        : l === "en"
+          ? "Sure. What is your full name?"
+          : "Bine. Cum vă numiți (nume și prenume)?";
+    }
+    if (f === "affected_rooms_count") {
+      return l === "ru"
+        ? "Понял. В скольких комнатах есть проблема?"
+        : l === "en"
+          ? "Got it. How many rooms are affected?"
+          : "Am înțeles. În câte camere este problema?";
+    }
+    if (f === "location_address") {
+      return l === "ru"
+        ? "Хорошо. Укажите, пожалуйста, населённый пункт и полный адрес для установки."
+        : l === "en"
+          ? "Sure. What is your city/locality and full installation address?"
+          : "Bine. Care este localitatea și adresa completă pentru instalare?";
+    }
+  }
+
+  const intro =
+    l === "ru"
+      ? "Хорошо, могу это оформить прямо здесь. Напишите, пожалуйста:"
+      : l === "en"
+        ? "Sure, I can arrange that right here. Please send:"
+        : "Sigur, putem face asta chiar aici. Scrieți-mi, vă rog:";
+  const outro =
+    l === "ru"
+      ? "Можете написать всё одним сообщением?"
+      : l === "en"
+        ? "Could you send everything in one message?"
+        : "Mi le puteți trimite într-un singur mesaj?";
+  const bullets = fields.map((f) => `• ${FIELD_LABELS[l][f]}`).join("\n");
+  return `${intro}\n${bullets}\n${outro}`;
+}
+
+function missingReply(
+  l: "ro" | "ru" | "en",
+  missing: LeadField[],
+  invalid: LeadField[],
+): string {
+  // Prefer one clear question when only one thing is missing and nothing invalid.
+  if (!invalid.length && missing.length === 1) {
+    return fieldListMessage(l, missing);
+  }
+
+  const parts: string[] = [];
+  if (invalid.length) {
+    const head =
+      l === "ru"
+        ? "Проверьте, пожалуйста, эти данные:"
+        : l === "en"
+          ? "Please check these details:"
+          : "Verificați, vă rog, aceste date:";
+    parts.push(head);
+    for (const f of invalid) parts.push(`• ${invalidFieldMessage(l, f)}`);
+  }
+  if (missing.length) {
+    const head =
+      l === "ru"
+        ? "Ещё нужно:"
+        : l === "en"
+          ? "I still need:"
+          : "Mai am nevoie de:";
+    parts.push(head);
+    for (const f of missing) parts.push(`• ${FIELD_LABELS[l][f]}`);
+  }
+  const outro =
+    l === "ru"
+      ? "Можете написать это одним сообщением?"
+      : l === "en"
+        ? "Could you send it in one message?"
+        : "Mi le puteți trimite într-un singur mesaj?";
+  return `${parts.join("\n")}\n${outro}`;
+}
+
+function invalidFieldMessage(l: "ro" | "ru" | "en", f: LeadField): string {
+  if (f === "phone") return invalidPhone(l);
+  if (f === "affected_rooms_count") return invalidRooms(l);
+  if (f === "location_address") return invalidLocationAddress(l);
+  return invalidName(l);
+}
+
+function phoneQuickReply(): NonNullable<LeadCaptureResult["quickReplies"]> {
+  return [{ content_type: "user_phone_number" }];
+}
+
 export function promptForStep(state: LeadCaptureState): LeadCaptureResult {
   const l = state.lang;
   if (state.step === "awaiting_intent") {
     return {
       reply:
         l === "ru"
-          ? "Что вам нужно?"
+          ? "Что вам нужно — консультация или заявка на установку?"
           : l === "en"
-            ? "What do you need?"
-            : "Ce aveți nevoie?",
+            ? "What do you need — a consultation or an installation request?"
+            : "Ce aveți nevoie — o consultație sau o cerere de instalare?",
       done: false,
       quickReplies: [
         {
@@ -201,48 +376,17 @@ export function promptForStep(state: LeadCaptureState): LeadCaptureResult {
       ],
     };
   }
-  if (state.step === "awaiting_name") {
-    return {
-      reply:
-        l === "ru"
-          ? "Как вас зовут? (имя и фамилия)"
-          : l === "en"
-            ? "What is your full name?"
-            : "Cum vă numiți? (nume și prenume)",
-      done: false,
-    };
-  }
-  if (state.step === "awaiting_phone") {
-    return {
-      reply:
-        l === "ru"
-          ? "Какой у вас номер телефона?"
-          : l === "en"
-            ? "What is your phone number?"
-            : "Care este numărul dvs. de telefon?",
-      done: false,
-      quickReplies: [{ content_type: "user_phone_number" }],
-    };
-  }
-  if (state.step === "awaiting_address") {
-    return {
-      reply:
-        l === "ru"
-          ? "По какому адресу нужна установка?"
-          : l === "en"
-            ? "What is the installation address?"
-            : "La ce adresă este necesară instalarea?",
-      done: false,
-    };
-  }
+
+  // collecting: ask for EVERYTHING in a single message.
+  const intent: ExtractIntent =
+    state.intent === "installation_request"
+      ? "installation_request"
+      : "consultation";
+  const missing = requiredFields(intent).filter((f) => !state.data[f]);
   return {
-    reply:
-      l === "ru"
-        ? "В скольких комнатах есть проблемы с влажностью, конденсатом или плесенью?"
-        : l === "en"
-          ? "How many rooms have humidity, condensation, or mold problems?"
-          : "În câte camere există probleme cu umiditatea, condensul sau mucegaiul?",
+    reply: fieldListMessage(l, missing),
     done: false,
+    quickReplies: missing.includes("phone") ? phoneQuickReply() : undefined,
   };
 }
 
@@ -267,6 +411,13 @@ function invalidName(lang: "ro" | "ru" | "en"): string {
       ? "Please write your full name."
       : "Scrieți, vă rog, numele și prenumele.";
 }
+function invalidLocationAddress(lang: "ro" | "ru" | "en"): string {
+  return lang === "ru"
+    ? "Напишите, пожалуйста, населённый пункт и полный адрес."
+    : lang === "en"
+      ? "Please write your city/locality and full address."
+      : "Scrieți, vă rog, localitatea și adresa completă.";
+}
 function invalidAddress(lang: "ro" | "ru" | "en"): string {
   return lang === "ru"
     ? "Напишите, пожалуйста, адрес установки."
@@ -275,13 +426,41 @@ function invalidAddress(lang: "ro" | "ru" | "en"): string {
       : "Scrieți, vă rog, adresa pentru instalare.";
 }
 
-export function applyLeadCaptureInput(
+async function extractFor(
+  state: LeadCaptureState,
+  intent: ExtractIntent,
+): Promise<{ fields: ExtractedFields; extractor: "llm" | "fallback" }> {
+  try {
+    return await extractLeadFields({
+      intent,
+      lang: state.lang,
+      messages: state.rawMessages,
+    });
+  } catch (e) {
+    console.error("[Lead] extraction error:", e);
+    return { fields: {}, extractor: "fallback" };
+  }
+}
+
+/**
+ * One-shot validation: the customer may send ALL the requested data in one
+ * message or spread across several messages. Everything collected so far is
+ * extracted in a single pass, validated, and answered with only what is
+ * still missing/invalid.
+ */
+export async function applyLeadCaptureInput(
   state: LeadCaptureState,
   text: string,
-): LeadCaptureResult {
+): Promise<LeadCaptureResult> {
   const l = state.lang;
   const v = (text || "").trim().replace(/\s+/g, " ");
   state.updatedAt = Date.now();
+  if (v) {
+    state.rawMessages.push(v.slice(0, 2000));
+    if (state.rawMessages.length > 12) {
+      state.rawMessages = state.rawMessages.slice(-12);
+    }
+  }
 
   if (state.step === "awaiting_intent") {
     const low = v.toLowerCase();
@@ -302,51 +481,97 @@ export function applyLeadCaptureInput(
           .quickReplies,
       };
     }
-    state.step = "awaiting_name";
-    return promptForStep(state);
+    // Intent known: this very message may already contain data -> fall through.
+    state.step = "collecting";
   }
 
-  if (state.step === "awaiting_name") {
-    if (v.length < 2 || v.length > 120)
-      return { reply: invalidName(l), done: false, invalid: true };
-    state.data.full_name = v;
-    state.step = "awaiting_phone";
-    return promptForStep(state);
+  const intent: ExtractIntent =
+    state.intent === "installation_request"
+      ? "installation_request"
+      : "consultation";
+
+  const { fields, extractor } = await extractFor(state, intent);
+  const invalid: LeadField[] = [];
+
+  if (fields.full_name) {
+    const name = fields.full_name.trim().replace(/\s+/g, " ");
+    if (name.length >= 2 && name.length <= 120) state.data.full_name = name;
+    else if (!state.data.full_name) invalid.push("full_name");
+  }
+  if (fields.phone) {
+    const norm = fields.phone.replace(/[\s\-().]/g, "");
+    if (/^\+?[0-9]{7,15}$/.test(norm)) state.data.phone = norm;
+    else if (!state.data.phone) invalid.push("phone");
+  }
+  if (fields.location_address && intent === "installation_request") {
+    const a = fields.location_address.trim().replace(/\s+/g, " ");
+    if (a.length >= 5 && a.length <= 240) state.data.location_address = a;
+    else if (!state.data.location_address) invalid.push("location_address");
+  }
+  if (typeof fields.affected_rooms_count === "number") {
+    const n = fields.affected_rooms_count;
+    if (Number.isInteger(n) && n >= 1 && n <= 50)
+      state.data.affected_rooms_count = n;
+    else if (typeof state.data.affected_rooms_count !== "number")
+      invalid.push("affected_rooms_count");
   }
 
-  if (state.step === "awaiting_phone") {
-    const phoneNorm = v.replace(/[\s\-().]/g, "");
-    if (!/^\+?[0-9]{7,15}$/.test(phoneNorm))
-      return {
-        reply: invalidPhone(l),
-        done: false,
-        invalid: true,
-        quickReplies: [{ content_type: "user_phone_number" }],
-      };
-    state.data.phone = phoneNorm;
+  const required = requiredFields(intent);
+  const missing = required.filter(
+    (f) => !state.data[f] && !invalid.includes(f),
+  );
 
-    if (state.intent === "installation_request") {
-      state.step = "awaiting_address";
-      return promptForStep(state);
-    }
-
-    return complete(state);
+  if (!missing.length && !invalid.length) {
+    const done = complete(state);
+    return { ...done, extractor };
   }
 
-  if (state.step === "awaiting_address") {
-    if (v.length < 5 || v.length > 240)
-      return { reply: invalidAddress(l), done: false, invalid: true };
-    state.data.address = v;
-    state.step = "awaiting_rooms";
-    return promptForStep(state);
-  }
+  return {
+    reply: missingReply(l, missing, invalid),
+    done: false,
+    invalid: invalid.length > 0,
+    missing,
+    invalidFields: invalid,
+    extractor,
+    quickReplies:
+      missing.includes("phone") || invalid.includes("phone")
+        ? phoneQuickReply()
+        : undefined,
+  };
+}
 
-  // awaiting_rooms
-  const n = Number(v.match(/\d+/)?.[0] ?? "");
-  if (!Number.isInteger(n) || n < 1 || n > 50)
-    return { reply: invalidRooms(l), done: false, invalid: true };
-  state.data.affected_rooms_count = n;
-  return complete(state);
+type ScheduleContext = {
+  inHours: boolean;
+  isSunday: boolean;
+  isSaturday: boolean;
+  hour: number;
+};
+
+export function getScheduleContext(): ScheduleContext {
+  try {
+    const now = new Date();
+    const parts = new Intl.DateTimeFormat("en-US", {
+      timeZone: "Europe/Chisinau",
+      hour: "2-digit",
+      hour12: false,
+      weekday: "short",
+    }).formatToParts(now);
+    const hourStr = parts.find((p) => p.type === "hour")?.value || "0";
+    const weekday = (
+      parts.find((p) => p.type === "weekday")?.value || ""
+    ).toLowerCase();
+    const hour = parseInt(hourStr, 10);
+    const isSunday = weekday.startsWith("sun");
+    const isSaturday = weekday.startsWith("sat");
+    const inHours = !isSunday && hour >= 9 && hour < 20;
+    return { inHours, isSunday, isSaturday, hour };
+  } catch {
+    return { inHours: true, isSunday: false, isSaturday: false, hour: 12 };
+  }
+}
+
+function isWithinBusinessHours(): boolean {
+  return getScheduleContext().inHours;
 }
 
 function complete(state: LeadCaptureState): LeadCaptureResult {
@@ -359,19 +584,68 @@ function complete(state: LeadCaptureState): LeadCaptureResult {
     intent,
     full_name: state.data.full_name || "",
     phone: state.data.phone || "",
+    affected_rooms_count: state.data.affected_rooms_count || 0,
     ...(intent === "installation_request"
       ? {
-          address: state.data.address || "",
-          affected_rooms_count: state.data.affected_rooms_count || 0,
+          location_address: state.data.location_address || "",
         }
       : {}),
   };
-  const reply =
-    l === "ru"
-      ? "Спасибо! Данные получили. Наш консультант свяжется с вами в ближайшее время."
-      : l === "en"
-        ? "Thank you! We received your details. Our consultant will contact you shortly."
-        : "Mulțumim! Am primit datele. Un consultant VentPrime vă va contacta în curând.";
+  const sched = getScheduleContext();
+  let reply: string;
+
+  if (l === "ru") {
+    if (sched.inHours) {
+      reply =
+        "Спасибо! Данные получили. Передали команде — в течение 60 минут вам перезвонят для подтверждения.";
+    } else if (sched.isSunday) {
+      reply =
+        "Спасибо! Данные получили. Передали команде — в понедельник вам перезвонят для подтверждения.";
+    } else if (sched.isSaturday && sched.hour >= 20) {
+      reply =
+        "Спасибо! Данные получили. Передали команде — в понедельник вам перезвонят для подтверждения.";
+    } else if (sched.hour >= 20) {
+      reply =
+        "Спасибо! Данные получили. Передали команде — завтра вам перезвонят для подтверждения.";
+    } else {
+      reply =
+        "Спасибо! Данные получили. Передали команде — сегодня вам перезвонят, как только консультант будет на связи.";
+    }
+  } else if (l === "en") {
+    if (sched.inHours) {
+      reply =
+        "Thank you! We got your details. We’ve passed them to the team, and we’ll give you a call within 60 minutes to confirm.";
+    } else if (sched.isSunday) {
+      reply =
+        "Thank you! We got your details. We’ve passed them to the team, and we’ll give you a call on Monday to confirm.";
+    } else if (sched.isSaturday && sched.hour >= 20) {
+      reply =
+        "Thank you! We got your details. We’ve passed them to the team, and we’ll give you a call on Monday to confirm.";
+    } else if (sched.hour >= 20) {
+      reply =
+        "Thank you! We got your details. We’ve passed them to the team, and we’ll give you a call tomorrow to confirm.";
+    } else {
+      reply =
+        "Thank you! We got your details. We’ve passed them to the team, and we’ll give you a call later today as soon as a consultant is available.";
+    }
+  } else {
+    if (sched.inHours) {
+      reply =
+        "Mulțumim! Am primit datele. Le-am transmis echipei și vă sunăm în decurs de 60 de minute pentru confirmare.";
+    } else if (sched.isSunday) {
+      reply =
+        "Mulțumim! Am primit datele. Le-am transmis echipei, iar luni vă sunăm pentru confirmare.";
+    } else if (sched.isSaturday && sched.hour >= 20) {
+      reply =
+        "Mulțumim! Am primit datele. Le-am transmis echipei, iar luni vă sunăm pentru confirmare.";
+    } else if (sched.hour >= 20) {
+      reply =
+        "Mulțumim! Am primit datele. Le-am transmis echipei, iar mâine vă sunăm pentru confirmare.";
+    } else {
+      reply =
+        "Mulțumim! Am primit datele. Le-am transmis echipei și vă sunăm astăzi, de cum un consultant este disponibil.";
+    }
+  }
   return { reply, done: true, submission };
 }
 
