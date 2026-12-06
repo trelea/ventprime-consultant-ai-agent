@@ -32,6 +32,7 @@ async function requestCompletion(messages: ChatMessage[]): Promise<string> {
         temperature: 0.3,
         top_p: 0.9,
         max_tokens: Number(process.env.CHAT_MAX_TOKENS) || 1024,
+        reasoning: { effort: "high" },
       }),
       signal: controller.signal,
     });

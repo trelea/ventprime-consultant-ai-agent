@@ -115,10 +115,13 @@ export function detectLeadIntent(input: {
   if (affirmativeToOffer) {
     reasons.push("affirmative_to_offer");
     if (intent === "unknown") {
-      intent =
-        prevOfferedInstall && !prevOfferedConsult
-          ? "installation_request"
-          : "consultation";
+      if (prevOfferedInstall && !prevOfferedConsult) {
+        intent = "installation_request";
+      } else if (prevOfferedConsult && !prevOfferedInstall) {
+        intent = "consultation";
+      }
+      // mixed/generic next-step offer: keep intent unknown so capture asks
+      // the user to pick consultation vs installation (human-factor safe).
     }
   }
 
@@ -855,57 +858,54 @@ function complete(state: LeadCaptureState): LeadCaptureResult {
   };
   const sched = getScheduleContext();
   let reply: string;
+  const typeLabel =
+    l === "ru"
+      ? intent === "installation_request"
+        ? "заявку на установку"
+        : "заявку на консультацию"
+      : l === "en"
+        ? intent === "installation_request"
+          ? "installation request"
+          : "consultation request"
+        : intent === "installation_request"
+          ? "cererea de instalare"
+          : "cererea de consultație";
 
   if (l === "ru") {
     if (sched.inHours) {
-      reply =
-        "Спасибо! Данные получили. Передали команде — обычно в течение примерно 60 минут вам перезвонят для подтверждения (это ориентировочное время, иногда возможна небольшая задержка).";
+      reply = `Спасибо! Мы получили данные и зарегистрировали ${typeLabel}. Передали команде — обычно в течение примерно 60 минут вам перезвонят для подтверждения (это ориентировочное время, иногда возможна небольшая задержка).`;
     } else if (sched.isSunday) {
-      reply =
-        "Спасибо! Данные получили. Передали команде — в понедельник вам перезвонят для подтверждения.";
+      reply = `Спасибо! Мы получили данные и зарегистрировали ${typeLabel}. Передали команде — в понедельник вам перезвонят для подтверждения.`;
     } else if (sched.isSaturday && sched.hour >= 20) {
-      reply =
-        "Спасибо! Данные получили. Передали команде — в понедельник вам перезвонят для подтверждения.";
+      reply = `Спасибо! Мы получили данные и зарегистрировали ${typeLabel}. Передали команде — в понедельник вам перезвонят для подтверждения.`;
     } else if (sched.hour >= 20) {
-      reply =
-        "Спасибо! Данные получили. Передали команде — завтра вам перезвонят для подтверждения.";
+      reply = `Спасибо! Мы получили данные и зарегистрировали ${typeLabel}. Передали команде — завтра вам перезвонят для подтверждения.`;
     } else {
-      reply =
-        "Спасибо! Данные получили. Передали команде — сегодня вам перезвонят, как только консультант будет на связи.";
+      reply = `Спасибо! Мы получили данные и зарегистрировали ${typeLabel}. Передали команде — сегодня вам перезвонят, как только консультант будет на связи.`;
     }
   } else if (l === "en") {
     if (sched.inHours) {
-      reply =
-        "Thank you! We got your details. We’ve passed them to the team, and we’ll usually call you within about 60 minutes to confirm (that’s a normal response time, so a small delay is possible).";
+      reply = `Thank you! We got your details and registered your ${typeLabel}. We’ve passed it to the team, and we’ll usually call you within about 60 minutes to confirm (that’s a normal response time, so a small delay is possible).`;
     } else if (sched.isSunday) {
-      reply =
-        "Thank you! We got your details. We’ve passed them to the team, and we’ll give you a call on Monday to confirm.";
+      reply = `Thank you! We got your details and registered your ${typeLabel}. We’ve passed it to the team, and we’ll give you a call on Monday to confirm.`;
     } else if (sched.isSaturday && sched.hour >= 20) {
-      reply =
-        "Thank you! We got your details. We’ve passed them to the team, and we’ll give you a call on Monday to confirm.";
+      reply = `Thank you! We got your details and registered your ${typeLabel}. We’ve passed it to the team, and we’ll give you a call on Monday to confirm.`;
     } else if (sched.hour >= 20) {
-      reply =
-        "Thank you! We got your details. We’ve passed them to the team, and we’ll give you a call tomorrow to confirm.";
+      reply = `Thank you! We got your details and registered your ${typeLabel}. We’ve passed it to the team, and we’ll give you a call tomorrow to confirm.`;
     } else {
-      reply =
-        "Thank you! We got your details. We’ve passed them to the team, and we’ll give you a call later today as soon as a consultant is available.";
+      reply = `Thank you! We got your details and registered your ${typeLabel}. We’ve passed it to the team, and we’ll give you a call later today as soon as a consultant is available.`;
     }
   } else {
     if (sched.inHours) {
-      reply =
-        "Mulțumim! Am primit datele. Le-am transmis echipei și, de obicei, vă sunăm în aproximativ 60 de minute pentru confirmare (este un timp orientativ, pot apărea mici întârzieri).";
+      reply = `Mulțumim! Am primit datele și am înregistrat ${typeLabel}. Le-am transmis echipei și, de obicei, vă sunăm în aproximativ 60 de minute pentru confirmare (este un timp orientativ, pot apărea mici întârzieri).`;
     } else if (sched.isSunday) {
-      reply =
-        "Mulțumim! Am primit datele. Le-am transmis echipei, iar luni vă sunăm pentru confirmare.";
+      reply = `Mulțumim! Am primit datele și am înregistrat ${typeLabel}. Le-am transmis echipei, iar luni vă sunăm pentru confirmare.`;
     } else if (sched.isSaturday && sched.hour >= 20) {
-      reply =
-        "Mulțumim! Am primit datele. Le-am transmis echipei, iar luni vă sunăm pentru confirmare.";
+      reply = `Mulțumim! Am primit datele și am înregistrat ${typeLabel}. Le-am transmis echipei, iar luni vă sunăm pentru confirmare.`;
     } else if (sched.hour >= 20) {
-      reply =
-        "Mulțumim! Am primit datele. Le-am transmis echipei, iar mâine vă sunăm pentru confirmare.";
+      reply = `Mulțumim! Am primit datele și am înregistrat ${typeLabel}. Le-am transmis echipei, iar mâine vă sunăm pentru confirmare.`;
     } else {
-      reply =
-        "Mulțumim! Am primit datele. Le-am transmis echipei și vă sunăm astăzi, de cum un consultant este disponibil.";
+      reply = `Mulțumim! Am primit datele și am înregistrat ${typeLabel}. Le-am transmis echipei și vă sunăm astăzi, imediat ce un consultant este disponibil.`;
     }
   }
   return { reply, done: true, submission };

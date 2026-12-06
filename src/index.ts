@@ -354,6 +354,7 @@ async function generateLeadAwareReply(params: {
   language: "ro" | "ru" | "en";
   customerName: string | null;
   leadSubmitted: boolean;
+  leadIntent?: "consultation" | "installation_request" | "unknown" | null;
   leadElapsedMinutes?: number | null;
   leadCreatedAt?: string | null;
   extraFacts?: string;
@@ -364,6 +365,7 @@ async function generateLeadAwareReply(params: {
     language,
     customerName,
     leadSubmitted,
+    leadIntent,
     leadElapsedMinutes,
     leadCreatedAt,
     extraFacts,
@@ -479,11 +481,19 @@ async function generateLeadAwareReply(params: {
           typeof leadElapsedMinutes === "number"
             ? `Lead was submitted about ${leadElapsedMinutes} minutes ago (created_at UTC: ${leadCreatedAt ?? "unknown"}).`
             : "Lead submission time is unavailable.";
+        const leadType =
+          leadIntent === "installation_request"
+            ? "installation_request"
+            : leadIntent === "consultation"
+              ? "consultation"
+              : "unknown";
         return `Lead request is already submitted/registered in this conversation. The customer is waiting for consultant contact.
+Registered lead type (authoritative, from DB): ${leadType}. Never call it a different type.
 ${elapsedHint}
 Schedule context (Europe/Chisinau): ${dayHint}
 Timing guidance: ${timingHint}
 Rules: do NOT ask again for phone, name, address, room count, or any data already provided. Do NOT re-register the same request. Do NOT assume there is a system error or that the customer's data is incorrect.
+If the customer asks whether the request is registered, confirm it is registered and state the registered type exactly as above (consultation or installation request) — do not guess or rename it.
 If the customer says "60 minutes passed / nobody called / still waiting": apologize briefly for the wait, confirm the request is already registered, explain that ~60 minutes is the usual response time (not a strict deadline) and a small delay can happen when specialists are busy, then give the schedule-aware expectation above. Keep it calm and reassuring.
 If the customer asks about timing/status/when we call, answer confidently and concretely using the timing guidance above. NEVER say "we cannot say", "we don't know the exact day", or anything uncertain/negative.
 Preferred installation schedule (installation requests only): if the customer gives or changes a preferred installation day/date/time, the system records/updates it on the existing request. Do not ask for personal data again. Do not confirm the slot — say the specialist will confirm the exact date/time by phone. Accept free-form input in one message or across messages.
@@ -1174,7 +1184,13 @@ async function processMessengerBuffer(psid: string): Promise<void> {
                 : sched.hour < 9
                   ? "Say confidently we will call today after 09:00, as soon as possible."
                   : "Say confidently we will call tomorrow during working hours (09:00-20:00), as soon as possible.";
-            return `\n\n<session_facts>\nLead request is already submitted/registered in this conversation. The customer is waiting for consultant contact.\nSchedule context (Europe/Chisinau): ${dayHint}\nTiming guidance: ${timingHint}\nRules: do NOT ask again for phone, name, address, room count, or any data already provided. If the customer asks about timing/status/when we call, answer confidently and concretely using the timing guidance above. NEVER say "we cannot say", "we don't know the exact day", or anything uncertain/negative. Confirm the request is registered and give the best expectation. Do NOT repeat this status unless the customer asks about timing/status. If the customer asks a different question, answer it directly and helpfully. Keep it natural, no repetition.\n</session_facts>`;
+            const leadType =
+              latestLead?.intent === "installation_request"
+                ? "installation_request"
+                : latestLead?.intent === "consultation"
+                  ? "consultation"
+                  : "unknown";
+            return `\n\n<session_facts>\nLead request is already submitted/registered in this conversation. The customer is waiting for consultant contact.\nRegistered lead type (authoritative, from DB): ${leadType}. Never call it a different type.\nSchedule context (Europe/Chisinau): ${dayHint}\nTiming guidance: ${timingHint}\nRules: do NOT ask again for phone, name, address, room count, or any data already provided. If the customer asks whether the request is registered, confirm it is registered and state the registered type exactly as above (consultation or installation request) — do not guess or rename it. If the customer asks about timing/status/when we call, answer confidently and concretely using the timing guidance above. NEVER say "we cannot say", "we don't know the exact day", or anything uncertain/negative. Confirm the request is registered and give the best expectation. Do NOT repeat this status unless the customer asks about timing/status. If the customer asks a different question, answer it directly and helpfully. Keep it natural, no repetition.\n</session_facts>`;
           })()
         : activeCapture
           ? `\n\n<session_facts>\nA lead capture is in progress, but the user is asking a question now. Answer the question first and naturally. Do NOT repeat the data-request list. Do NOT ask again for data already provided. If you still need one missing detail to proceed, end with exactly one clear question about that single detail.\n</session_facts>`
@@ -1760,6 +1776,7 @@ async function handleLeadCaptureTurn(
         language: state.lang,
         customerName,
         leadSubmitted: !!opts?.leadSubmitted,
+        leadIntent: state.intent,
         leadElapsedMinutes: null,
         leadCreatedAt: null,
         extraFacts,
@@ -2055,6 +2072,7 @@ async function handleLeadCaptureTurn(
           language: state.lang,
           customerName,
           leadSubmitted: true,
+          leadIntent: result.submission?.intent ?? state.intent,
           leadElapsedMinutes: 0,
           leadCreatedAt: new Date().toISOString(),
           extraFacts: [
