@@ -1472,6 +1472,52 @@ async function handleLeadCaptureTurn(
 
     clearLeadCapture(sessionId);
     leadContexts.delete(sessionId);
+
+    // If the customer bundled an extra question/note with the data that
+    // completed capture, confirm the lead (deterministic) AND answer it.
+    if (looksLikeQuestion(text)) {
+      try {
+        const customerName = await getSessionCustomerName(sessionId).catch(
+          () => null,
+        );
+        let extraAnswer = await generateLeadAwareReply({
+          sessionId,
+          cleaned: text,
+          language: state.lang,
+          customerName,
+          leadSubmitted: true,
+          extraFacts: [
+            "The installation/consultation request details were just received and saved in this turn.",
+            "Your confirmation that the data was received is already included; do not repeat it.",
+            "Answer the customer's extra question/request from the same message directly and helpfully.",
+            "Do not ask for contact details again. Do not repeat questions.",
+          ].join("\n"),
+        });
+        if (hasDanglingLeadQuestionPromise(extraAnswer)) {
+          extraAnswer =
+            stripDanglingLeadQuestionPromise(extraAnswer) || extraAnswer;
+        }
+        if (extraAnswer.trim()) {
+          result.reply = `${result.reply}\n\n${extraAnswer.trim()}`;
+          console.log(
+            "[Lead] capture_done_extra_question_answered " +
+              JSON.stringify({
+                ts: new Date().toISOString(),
+                psid: maskPsid(psid),
+                sessionId,
+                intent: state.intent,
+              }),
+          );
+        }
+      } catch (e) {
+        console.error("[Lead] capture_done extra-question answer failed", {
+          psid: maskPsid(psid),
+          sessionId,
+          ...errInfo(e),
+        });
+        // Keep deterministic confirmation only.
+      }
+    }
   }
 
   await appendMessage(
