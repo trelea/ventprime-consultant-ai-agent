@@ -75,14 +75,20 @@ async function sendAction(
     return;
   }
   try {
-    const res = await fetch(`https://graph.facebook.com/${VERSION}/me/messages`, {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        Authorization: `Bearer ${TOKEN}`,
+    const res = await fetch(
+      `https://graph.facebook.com/${VERSION}/me/messages`,
+      {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${TOKEN}`,
+        },
+        body: JSON.stringify({
+          recipient: { id: psid },
+          sender_action: action,
+        }),
       },
-      body: JSON.stringify({ recipient: { id: psid }, sender_action: action }),
-    });
+    );
     if (!res.ok) {
       const body = await res.text().catch(() => "");
       console.error("[Messenger] sendAction failed", {
@@ -295,7 +301,10 @@ export async function sendQuickReplies(
   console.log("[Messenger] sendQuickReplies start", {
     psid: maskPsid(psid),
     textLen: text.length,
-    quickReplies: quickReplies.map((q) => ({ content_type: q.content_type, title: q.title })),
+    quickReplies: quickReplies.map((q) => ({
+      content_type: q.content_type,
+      title: q.title,
+    })),
   });
   const res = await fetch(`https://graph.facebook.com/${VERSION}/me/messages`, {
     method: "POST",
@@ -319,7 +328,9 @@ export async function sendQuickReplies(
       status: res.status,
       body: body.slice(0, 2000),
     });
-    throw new Error(`Messenger quick replies send failed (${res.status}): ${body}`);
+    throw new Error(
+      `Messenger quick replies send failed (${res.status}): ${body}`,
+    );
   }
   const body = await res.text().catch(() => "");
   console.log("[Messenger] sendQuickReplies ok", {

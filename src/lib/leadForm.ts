@@ -26,12 +26,18 @@ function b64url(input: string | Buffer): string {
 
 function unb64url(input: string): string {
   const pad = input.length % 4 === 0 ? "" : "=".repeat(4 - (input.length % 4));
-  return Buffer.from(input.replace(/-/g, "+").replace(/_/g, "/") + pad, "base64").toString("utf8");
+  return Buffer.from(
+    input.replace(/-/g, "+").replace(/_/g, "/") + pad,
+    "base64",
+  ).toString("utf8");
 }
 
-export function signLeadToken(payload: Omit<LeadTokenPayload, "exp"> & { exp?: number }): string {
+export function signLeadToken(
+  payload: Omit<LeadTokenPayload, "exp"> & { exp?: number },
+): string {
   const secret = getSecret();
-  if (!secret) throw new Error("LEAD_FORM_SECRET or META_APP_SECRET is required");
+  if (!secret)
+    throw new Error("LEAD_FORM_SECRET or META_APP_SECRET is required");
   const body: LeadTokenPayload = {
     psid: payload.psid,
     sessionId: payload.sessionId,
@@ -50,14 +56,20 @@ export function verifyLeadToken(token: string): LeadTokenPayload | null {
   if (!secret) return null;
   const [data, sig] = token.split(".");
   if (!data || !sig) return null;
-  const expected = b64url(crypto.createHmac("sha256", secret).update(data).digest());
+  const expected = b64url(
+    crypto.createHmac("sha256", secret).update(data).digest(),
+  );
   const a = Buffer.from(sig);
   const b = Buffer.from(expected);
   if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) return null;
   try {
     const payload = JSON.parse(unb64url(data)) as LeadTokenPayload;
     if (!payload?.psid || !payload?.sessionId) return null;
-    if (payload.intent !== "consultation" && payload.intent !== "installation_request") return null;
+    if (
+      payload.intent !== "consultation" &&
+      payload.intent !== "installation_request"
+    )
+      return null;
     if (!payload.exp || Date.now() > payload.exp) return null;
     return payload;
   } catch {
@@ -102,7 +114,8 @@ const COPY = {
   ru: {
     consultationTitle: "Заявка на консультацию",
     installationTitle: "Заявка на установку",
-    introConsultation: "Оставьте свои данные, и мы свяжемся с вами для консультации.",
+    introConsultation:
+      "Оставьте свои данные, и мы свяжемся с вами для консультации.",
     introInstallation: "Оставьте свои данные для заявки на установку.",
     fullName: "Имя и фамилия",
     phone: "Номер телефона",
@@ -120,7 +133,8 @@ const COPY = {
   en: {
     consultationTitle: "Consultation request",
     installationTitle: "Installation request",
-    introConsultation: "Leave your details and we will contact you for a consultation.",
+    introConsultation:
+      "Leave your details and we will contact you for a consultation.",
     introInstallation: "Leave your details for an installation request.",
     fullName: "Full name",
     phone: "Phone number",
@@ -147,21 +161,36 @@ export interface LeadFormData {
 export function validateLeadForm(
   intent: "consultation" | "installation_request",
   input: Record<string, unknown>,
-): { ok: true; data: LeadFormData } | { ok: false; error: "required" | "invalidPhone" | "invalidRooms" } {
-  const full_name = String(input.full_name ?? "").trim().replace(/\s+/g, " ").slice(0, 120);
-  const phone = String(input.phone ?? "").trim().slice(0, 40);
-  const address = String(input.address ?? "").trim().replace(/\s+/g, " ").slice(0, 240);
+):
+  | { ok: true; data: LeadFormData }
+  | { ok: false; error: "required" | "invalidPhone" | "invalidRooms" } {
+  const full_name = String(input.full_name ?? "")
+    .trim()
+    .replace(/\s+/g, " ")
+    .slice(0, 120);
+  const phone = String(input.phone ?? "")
+    .trim()
+    .slice(0, 40);
+  const address = String(input.address ?? "")
+    .trim()
+    .replace(/\s+/g, " ")
+    .slice(0, 240);
   const roomsRaw = String(input.affected_rooms_count ?? "").trim();
 
   if (!full_name || !phone) return { ok: false, error: "required" };
   const phoneNorm = phone.replace(/[\s\-().]/g, "");
-  if (!/^\+?[0-9]{7,15}$/.test(phoneNorm)) return { ok: false, error: "invalidPhone" };
+  if (!/^\+?[0-9]{7,15}$/.test(phoneNorm))
+    return { ok: false, error: "invalidPhone" };
 
   if (intent === "installation_request") {
     if (!address || !roomsRaw) return { ok: false, error: "required" };
     const n = Number(roomsRaw);
-    if (!Number.isInteger(n) || n < 1 || n > 50) return { ok: false, error: "invalidRooms" };
-    return { ok: true, data: { full_name, phone: phoneNorm, address, affected_rooms_count: n } };
+    if (!Number.isInteger(n) || n < 1 || n > 50)
+      return { ok: false, error: "invalidRooms" };
+    return {
+      ok: true,
+      data: { full_name, phone: phoneNorm, address, affected_rooms_count: n },
+    };
   }
   return { ok: true, data: { full_name, phone: phoneNorm } };
 }
@@ -214,12 +243,16 @@ export function renderLeadFormPage(opts: {
       <input id="full_name" name="full_name" type="text" required maxlength="120" value="${nameVal}" autocomplete="name" />
       <label for="phone">${esc(t.phone)} *</label>
       <input id="phone" name="phone" type="tel" required maxlength="40" value="${phoneVal}" autocomplete="tel" placeholder="+373 ..." />
-      ${isInstall ? `
+      ${
+        isInstall
+          ? `
       <label for="address">${esc(t.address)} *</label>
       <input id="address" name="address" type="text" required maxlength="240" value="${addrVal}" autocomplete="street-address" />
       <label for="affected_rooms_count">${esc(t.rooms)} *</label>
       <input id="affected_rooms_count" name="affected_rooms_count" type="number" min="1" max="50" required value="${roomsVal}" />
-      ` : ""}
+      `
+          : ""
+      }
       <button type="submit">${esc(t.submit)}</button>
     </form>
     <div class="brand">VentPrime</div>

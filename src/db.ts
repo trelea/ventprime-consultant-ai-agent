@@ -76,6 +76,34 @@ export interface Database {
     score: number | null;
     created_at: Generated<string>;
   };
+  lead_submissions: {
+    id: Generated<number>;
+    created_at: Generated<string>;
+    updated_at: Generated<string>;
+    session_id: number | null;
+    session_key: string;
+    channel: string;
+    psid: string;
+    language: string | null;
+    customer_profile_name: string | null;
+    intent: string;
+    full_name: string;
+    phone: string;
+    phone_normalized: string | null;
+    is_moldova_phone: number;
+    address: string | null;
+    affected_rooms_count: number | null;
+    trigger_user_text: string | null;
+    trigger_reasons: string | null;
+    source: string;
+    quality_verdict: string;
+    quality_confidence: number | null;
+    quality_reasons: string | null;
+    quality_signals: string | null;
+    quality_raw: string | null;
+    is_real_quality: number;
+    submitted_payload: string;
+  };
 }
 
 const url = process.env.TURSO_DATABASE_URL as string;

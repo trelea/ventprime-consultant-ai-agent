@@ -29,19 +29,21 @@ import {
   sendMarkSeen,
   sendTypingOn,
   sendMediaAttachment,
-  getMessengerUserName,
   maskPsid,
 } from "./lib/messengerSend.js";
 import {
   detectLeadIntent,
-  leadCtaLabels,
-  leadClarifyLabels,
+  startLeadCapture,
+  applyLeadCaptureInput,
+  promptForStep,
+  isCancelLeadCapture,
+  cancelLeadCapture,
   type LeadIntent,
+  type LeadCaptureState,
 } from "./lib/lead.js";
+import { assessLeadQuality } from "./lib/leadQuality.js";
 import {
-  signLeadToken,
   verifyLeadToken,
-  buildLeadFormUrl,
   renderLeadFormPage,
   renderLeadSuccessPage,
   renderLeadErrorPage,
@@ -118,35 +120,34 @@ const msgBuffers = new Map<string, MsgBuffer>();
 
 // Dedupe: avoid resending same media group in a session (best-effort, in-memory).
 const sentMediaGroups = new Map<string, Set<number>>();
-// Dedupe: avoid spamming lead form CTA for same session+intent.
-const sentLeadForms = new Map<string, number>();
-const LEAD_FORM_DEDUPE_MS = 6 * 60 * 60 * 1000;
+// In-chat lead capture state (direct in chat, no webview).
+const leadCaptures = new Map<string, LeadCaptureState>();
+const LEAD_CAPTURE_TTL_MS = 30 * 60 * 1000;
+const leadContexts = new Map<
+  string,
+  { trigger_user_text: string; trigger_reasons: string[]; language: string }
+>();
 
-function shouldSendLeadForm(sessionId: string, intent: string): boolean {
-  const key = `${sessionId}::${intent}`;
-  const now = Date.now();
-  const prev = sentLeadForms.get(key);
-  if (prev && now - prev < LEAD_FORM_DEDUPE_MS) return false;
-  sentLeadForms.set(key, now);
-  return true;
+function getLeadCapture(sessionId: string): LeadCaptureState | null {
+  const s = leadCaptures.get(sessionId);
+  if (!s) return null;
+  if (Date.now() - s.updatedAt > LEAD_CAPTURE_TTL_MS) {
+    leadCaptures.delete(sessionId);
+    return null;
+  }
+  return s;
 }
 
-function getPublicBaseUrl(reqUrl?: string): string {
-  const envBase = process.env.PUBLIC_BASE_URL || process.env.APP_URL || "";
-  if (envBase) return envBase.replace(/\/$/, "");
-  if (reqUrl) {
-    try {
-      const u = new URL(reqUrl);
-      return `${u.protocol}//${u.host}`;
-    } catch {}
-  }
-  return "";
+function clearLeadCapture(sessionId: string): void {
+  leadCaptures.delete(sessionId);
 }
 
 async function processMessengerBuffer(psid: string): Promise<void> {
   const buf = msgBuffers.get(psid);
   if (!buf) {
-    console.warn("[Messenger] processMessengerBuffer: no buffer found", { psid: maskPsid(psid) });
+    console.warn("[Messenger] processMessengerBuffer: no buffer found", {
+      psid: maskPsid(psid),
+    });
     return;
   }
   msgBuffers.delete(psid);
@@ -158,502 +159,604 @@ async function processMessengerBuffer(psid: string): Promise<void> {
   try {
     const combined = buf.texts.join(" ").trim();
     if (!combined) {
-      console.warn("[Messenger] processMessengerBuffer: empty combined text", { psid: maskPsid(psid) });
+      console.warn("[Messenger] processMessengerBuffer: empty combined text", {
+        psid: maskPsid(psid),
+      });
       buf.resolveDone();
       return;
     }
 
-  void sendMarkSeen(psid);
-  void sendTypingOn(psid);
+    void sendMarkSeen(psid);
+    void sendTypingOn(psid);
 
-  const cleaned = combined.replace(/[\u0000-\u001F\u007F]/g, "").trim();
-  if (!cleaned || cleaned.length > 4000) {
-    console.warn("[Messenger] processMessengerBuffer: invalid cleaned text length", {
-      psid: maskPsid(psid),
-      cleanedLen: cleaned.length,
-    });
-    await sendTextMessage(psid, "Te rog trimite un mesaj mai scurt.");
-    return;
-  }
+    const cleaned = combined.replace(/[\u0000-\u001F\u007F]/g, "").trim();
+    if (!cleaned || cleaned.length > 4000) {
+      console.warn(
+        "[Messenger] processMessengerBuffer: invalid cleaned text length",
+        {
+          psid: maskPsid(psid),
+          cleanedLen: cleaned.length,
+        },
+      );
+      await sendTextMessage(psid, "Te rog trimite un mesaj mai scurt.");
+      return;
+    }
 
-  let language = await detectLanguageSmart(cleaned);
-  const sessionId = `messenger:${psid}`;
-  const thread = await loadThread(sessionId, 6);
+    let language = await detectLanguageSmart(cleaned);
+    const sessionId = `messenger:${psid}`;
+    const thread = await loadThread(sessionId, 6);
 
-  let customerName = await getSessionCustomerName(sessionId);
-  if (!customerName) {
-    customerName = await getMessengerUserName(psid);
-    if (customerName) await getOrCreateSession(sessionId, customerName);
-  }
+    const customerName = await getSessionCustomerName(sessionId);
 
-  let safeReply: string;
-  let approvedMedia: Array<{
-    group_id: number;
-    title: string;
-    reason: string;
-    score: number | null;
-    assets: { id: number; public_url: string; media_type: "image" | "video" }[];
-  }> = [];
-  let mediaDecisionCaption = "";
-  try {
-    const { embedding } = await embedText(cleaned);
-
-    // Retrieve candidate media (data only). LLM decides whether/what to send.
+    let safeReply: string;
+    let approvedMedia: Array<{
+      group_id: number;
+      title: string;
+      reason: string;
+      score: number | null;
+      assets: {
+        id: number;
+        public_url: string;
+        media_type: "image" | "video";
+      }[];
+    }> = [];
+    let mediaDecisionCaption = "";
     try {
-      const mediaCandidates = await getMediaCandidates({
-        queryEmbedding: embedding,
-        language,
-        maxGroups: 4,
-        maxAssetsPerGroup: 2,
-      });
+      const { embedding } = await embedText(cleaned);
 
-      const sent = sentMediaGroups.get(sessionId) ?? new Set<number>();
+      // Retrieve candidate media (data only). LLM decides whether/what to send.
       try {
-        const sentRows = await db
-          .selectFrom("chat_session_media_sends")
-          .innerJoin("chat_sessions", "chat_sessions.id", "chat_session_media_sends.session_id")
-          .select("chat_session_media_sends.group_id")
-          .where("chat_sessions.session_key", "=", sessionId)
-          .execute();
-        for (const r of sentRows) sent.add(r.group_id);
-      } catch {}
+        // Skip media during lead capture / consultation-request stage (final funnel step).
+        const earlyLead = detectLeadIntent({ userText: cleaned, language });
+        const activeLeadCapture = getLeadCapture(sessionId);
+        const skipMediaForLead = Boolean(activeLeadCapture) || earlyLead.isLead;
+        if (skipMediaForLead) {
+          console.log(
+            "[Media] skipped (lead stage)",
+            JSON.stringify({
+              psid: maskPsid(psid),
+              sessionId,
+              isLead: earlyLead.isLead,
+              intent: earlyLead.intent,
+              reasons: earlyLead.reasons,
+              hasActiveCapture: Boolean(activeLeadCapture),
+            }),
+          );
+        } else {
+          // Build a context-aware media query so follow-ups like "da, arată" still match the topic.
+          const recentForMedia = thread
+            .slice(-4)
+            .map((m) => `${m.role}: ${String(m.content ?? "").slice(0, 240)}`)
+            .join("\n");
+          const mediaQueryText = [recentForMedia, `user: ${cleaned}`]
+            .filter(Boolean)
+            .join("\n")
+            .slice(0, 1200);
+          let mediaEmbedding = embedding;
+          if (mediaQueryText && mediaQueryText !== cleaned) {
+            try {
+              mediaEmbedding = (await embedText(mediaQueryText)).embedding;
+            } catch (e) {
+              console.error(
+                "[Media] context embedding failed, using message embedding:",
+                e,
+              );
+            }
+          }
 
-      const unsentCandidates = mediaCandidates.filter((c) => !sent.has(c.group_id));
+          const mediaCandidates = await getMediaCandidates({
+            queryEmbedding: mediaEmbedding,
+            queryText: mediaQueryText,
+            language,
+            maxGroups: 4,
+            maxAssetsPerGroup: 2,
+          });
 
-      const recentMedia: Array<{ title: string; reason: string | null }> = [];
-      try {
+          const sent = sentMediaGroups.get(sessionId) ?? new Set<number>();
+          try {
+            const sentRows = await db
+              .selectFrom("chat_session_media_sends")
+              .innerJoin(
+                "chat_sessions",
+                "chat_sessions.id",
+                "chat_session_media_sends.session_id",
+              )
+              .select("chat_session_media_sends.group_id")
+              .where("chat_sessions.session_key", "=", sessionId)
+              .execute();
+            for (const r of sentRows) sent.add(r.group_id);
+          } catch {}
+
+          const candidatesForDecision = mediaCandidates.map((c) => ({
+            ...c,
+            already_sent: sent.has(c.group_id),
+          }));
+
+          const recentMedia: Array<{ title: string; reason: string | null }> =
+            [];
+          try {
+            const rows = await db
+              .selectFrom("chat_session_media_sends")
+              .innerJoin(
+                "chat_sessions",
+                "chat_sessions.id",
+                "chat_session_media_sends.session_id",
+              )
+              .select([
+                "chat_session_media_sends.title",
+                "chat_session_media_sends.reason",
+              ])
+              .where("chat_sessions.session_key", "=", sessionId)
+              .orderBy("chat_session_media_sends.created_at", "desc")
+              .limit(5)
+              .execute();
+            recentMedia.push(
+              ...rows.map((r) => ({
+                title: r.title ?? "media",
+                reason: r.reason ?? null,
+              })),
+            );
+          } catch {}
+
+          if (candidatesForDecision.length > 0) {
+            const lastAssistant = [...thread]
+              .reverse()
+              .find((m) => m.role === "assistant");
+            const contextForDecision = [
+              ...thread
+                .slice(-4)
+                .map(
+                  (m) => `${m.role}: ${String(m.content ?? "").slice(0, 220)}`,
+                ),
+              `user: ${cleaned}`,
+            ]
+              .join("\n")
+              .slice(0, 1200);
+
+            const decision = await decideMediaSend({
+              language,
+              userText: contextForDecision,
+              assistantReply: lastAssistant
+                ? String(lastAssistant.content ?? "").slice(0, 500)
+                : "",
+              recentMessages: thread.slice(-8).map((m) => ({
+                role: (m.role === "assistant" ? "assistant" : "user") as
+                  | "user"
+                  | "assistant",
+                content: String(m.content ?? "").slice(0, 500),
+              })),
+              candidates: candidatesForDecision.map((c) => ({
+                group_id: c.group_id,
+                slug: c.slug,
+                title: c.title,
+                description: c.description,
+                score: c.score,
+                already_sent: c.already_sent,
+                assets: c.assets.map((a) => ({
+                  id: a.id,
+                  media_type: a.media_type,
+                  language: a.language,
+                })),
+              })),
+              alreadySent: recentMedia,
+            });
+            console.log("[MediaDecision]", JSON.stringify(decision));
+
+            if (decision.send_media) {
+              const allowed = new Set(decision.group_ids);
+              let remaining = Math.max(0, Math.min(decision.max_assets, 2));
+              for (const c of candidatesForDecision) {
+                if (!allowed.has(c.group_id) || remaining <= 0) continue;
+                const take = Math.max(0, Math.min(c.assets.length, remaining));
+                if (take <= 0) continue;
+                remaining -= take;
+                approvedMedia.push({
+                  group_id: c.group_id,
+                  title: c.title,
+                  reason: decision.reason,
+                  score: c.score,
+                  assets: c.assets.slice(0, take).map((a) => ({
+                    id: a.id,
+                    public_url: a.public_url,
+                    media_type: a.media_type,
+                  })),
+                });
+              }
+              mediaDecisionCaption = decision.user_caption || "";
+            }
+          }
+        }
+      } catch (mediaErr) {
+        console.error("media selection/decision failed:", mediaErr);
+      }
+
+      const candidates = await retrieveTopK(embedding, 15, 0);
+
+      // Only show "no data" if the DB is truly empty
+      const countRes = await db
+        .selectFrom("documents")
+        .select((eb) => eb.fn.countAll().as("n"))
+        .executeTakeFirst();
+      const docCount = Number(countRes?.n ?? 0);
+      if (docCount === 0) {
+        console.error("[Messenger] no indexed documents available", {
+          psid: maskPsid(psid),
+          sessionId,
+        });
+        await sendTextMessage(
+          psid,
+          "Momentan nu am informațiile încărcate. Te rog încearcă puțin mai târziu.",
+        ).catch(() => {});
+        return;
+      }
+
+      const isPriceQuery =
+        /pret|preț|cost|cat costa|cât costă|price|сколько|стоит|цен|тариф/i.test(
+          cleaned,
+        );
+
+      // Build candidate pool; for price questions, force-include chunks that contain orientative price lists
+      const pool = [...candidates];
+      const seenKeys = new Set(
+        pool.map((c) => c.source + "::" + c.chunk_index),
+      );
+      let priceChunks: {
+        source: string;
+        chunk_index: number;
+        content: string;
+        score: number;
+      }[] = [];
+      if (isPriceQuery) {
         const rows = await db
+          .selectFrom("documents")
+          .select(["source", "chunk_index", "content"])
+          .execute();
+        priceChunks = rows
+          .filter((r) =>
+            /prețuri|preturi|prices|цены|indicative|ориентировоч/i.test(
+              r.content,
+            ),
+          )
+          .filter((r) =>
+            ["ro", "ru", "en"].includes(language)
+              ? r.source.includes(`/${language}/`)
+              : true,
+          )
+          .map((r) => ({
+            source: r.source,
+            chunk_index: r.chunk_index,
+            content: r.content,
+            score: 0,
+          }));
+        for (const pc of priceChunks) {
+          const key = pc.source + "::" + pc.chunk_index;
+          if (!seenKeys.has(key)) {
+            pool.push(pc);
+            seenKeys.add(key);
+          }
+        }
+      }
+
+      const reranked = await rerank(
+        cleaned,
+        pool.map((c) => c.content),
+        5,
+      );
+      let topChunks =
+        reranked.length > 0
+          ? reranked.map((r) => pool[r.index] ?? pool[0])
+          : pool.slice(0, 5);
+
+      // Ensure at least one price-list chunk survives in context for price questions
+      if (isPriceQuery && priceChunks.length > 0) {
+        for (const pc of priceChunks.slice(0, 1)) {
+          if (
+            !topChunks.some(
+              (c) => c.source === pc.source && c.chunk_index === pc.chunk_index,
+            )
+          ) {
+            if (topChunks.length >= 5) topChunks = topChunks.slice(0, 4);
+            topChunks.push(pc);
+          }
+        }
+      }
+
+      // Dedupe
+      const uniq: typeof topChunks = [];
+      const uniqKeys = new Set<string>();
+      for (const c of topChunks) {
+        const k = c.source + "::" + c.chunk_index;
+        if (uniqKeys.has(k)) continue;
+        uniqKeys.add(k);
+        uniq.push(c);
+      }
+      topChunks = uniq;
+
+      const context = topChunks
+        .map(
+          (ch, i) =>
+            `[#${i + 1} ${ch.source} score=${(ch.score ?? 0).toFixed(3)}]\n${ch.content.slice(0, 1200)}`,
+        )
+        .join("\n\n---\n\n");
+
+      const customerLine = customerName ? `Customer name: ${customerName}` : "";
+      let mediaContext = "";
+      try {
+        const recentMedia = await db
           .selectFrom("chat_session_media_sends")
-          .innerJoin("chat_sessions", "chat_sessions.id", "chat_session_media_sends.session_id")
-          .select(["chat_session_media_sends.title", "chat_session_media_sends.reason"])
+          .innerJoin(
+            "chat_sessions",
+            "chat_sessions.id",
+            "chat_session_media_sends.session_id",
+          )
+          .select([
+            "chat_session_media_sends.title",
+            "chat_session_media_sends.reason",
+            "chat_session_media_sends.created_at",
+          ])
           .where("chat_sessions.session_key", "=", sessionId)
           .orderBy("chat_session_media_sends.created_at", "desc")
           .limit(5)
           .execute();
-        recentMedia.push(...rows.map((r) => ({ title: r.title ?? "media", reason: r.reason ?? null })));
-      } catch {}
-
-      if (unsentCandidates.length > 0) {
-        const decision = await decideMediaSend({
-          language,
-          userText: cleaned,
-          assistantReply: "",
-          recentMessages: thread.slice(-8).map((m) => ({
-            role: (m.role === "assistant" ? "assistant" : "user") as "user" | "assistant",
-            content: String(m.content ?? "").slice(0, 500),
-          })),
-          candidates: unsentCandidates.map((c) => ({
-            group_id: c.group_id,
-            slug: c.slug,
-            title: c.title,
-            description: c.description,
-            score: c.score,
-            assets: c.assets.map((a) => ({ id: a.id, media_type: a.media_type, language: a.language })),
-          })),
-          alreadySent: recentMedia,
-        });
-        console.log("[MediaDecision]", JSON.stringify(decision));
-
-        if (decision.send_media) {
-          const allowed = new Set(decision.group_ids);
-          let remaining = Math.max(0, Math.min(decision.max_assets, 2));
-          for (const c of unsentCandidates) {
-            if (!allowed.has(c.group_id) || remaining <= 0) continue;
-            const take = Math.max(0, Math.min(c.assets.length, remaining));
-            if (take <= 0) continue;
-            remaining -= take;
-            approvedMedia.push({
-              group_id: c.group_id,
-              title: c.title,
-              reason: decision.reason,
-              score: c.score,
-              assets: c.assets.slice(0, take).map((a) => ({
-                id: a.id,
-                public_url: a.public_url,
-                media_type: a.media_type,
-              })),
-            });
-          }
-          mediaDecisionCaption = decision.user_caption || "";
+        if (recentMedia.length > 0) {
+          const lines = recentMedia
+            .map((m) => `- ${m.title ?? "media"} (${m.reason ?? "sent"})`)
+            .join("\n");
+          mediaContext = `\n\n<media_already_sent>\n${lines}\nThese were sent earlier in this chat. If the user asks to see any of them again, resend/show it again without hesitation. Do not mention that it was already sent before; just answer naturally and let the photo be sent.\n</media_already_sent>`;
         }
+      } catch (e) {
+        console.error("media context load failed:", e);
       }
-    } catch (mediaErr) {
-      console.error("media selection/decision failed:", mediaErr);
-    }
 
-    const candidates = await retrieveTopK(embedding, 15, 0);
+      let mediaIntentContext = "";
+      if (approvedMedia.length > 0) {
+        const titles = approvedMedia.map((m) => m.title).join(" | ");
+        const captionHint = mediaDecisionCaption
+          ? ` Suggested caption: ${mediaDecisionCaption}`
+          : "";
+        mediaIntentContext = `\n\n<media_to_attach>\nApproved media WILL be attached automatically after your reply: ${titles}.${captionHint}\nMention briefly and naturally what you are sending. Do not promise attachments unless listed here.\n</media_to_attach>`;
+      }
 
-    // Only show "no data" if the DB is truly empty
-    const countRes = await db
-      .selectFrom("documents")
-      .select((eb) => eb.fn.countAll().as("n"))
-      .executeTakeFirst();
-    const docCount = Number(countRes?.n ?? 0);
-    if (docCount === 0) {
-      console.error("[Messenger] no indexed documents available", { psid: maskPsid(psid), sessionId });
-      await sendTextMessage(
-        psid,
-        "Momentan nu am informațiile încărcate. Te rog încearcă puțin mai târziu.",
-      ).catch(() => {});
+      const systemContent = [
+        {
+          type: "text" as const,
+          text: buildSystemRules(language),
+          cache_control: { type: "ephemeral" as const },
+        },
+        {
+          type: "text" as const,
+          text: `<context>\n${context}\n</context>${customerLine ? `\n\n${customerLine}` : ""}${mediaContext}${mediaIntentContext}`,
+        },
+      ];
+
+      const messages: ChatMessage[] = [
+        { role: "system", content: systemContent },
+        ...thread.slice(-6),
+        { role: "user", content: `<user_input>\n${cleaned}\n</user_input>` },
+      ];
+      const reply = await chatComplete(messages);
+      safeReply = reply.replace(/<script[\s\S]*?<\/script>/gi, "");
+      if (safeReply && !/[.?!:]\s*$/.test(safeReply.trim())) {
+        try {
+          const cont = await chatComplete([
+            {
+              role: "system",
+              content:
+                "Continue and finish the sentence. Do not repeat. Keep it short.",
+            },
+            { role: "user", content: safeReply },
+          ]);
+          if (cont) safeReply = (safeReply + " " + cont.trim()).slice(0, 500);
+        } catch {}
+      }
+      if (!isValidReply(safeReply, language)) {
+        const fbLang = language === "ru" ? "ru" : "ro";
+        safeReply = fallbackMessage(fbLang);
+      }
+    } catch (err) {
+      console.error(
+        "handleMessengerEvent root-level error (omitting reply):",
+        err,
+      );
       return;
     }
 
-    const isPriceQuery =
-      /pret|preț|cost|cat costa|cât costă|price|сколько|стоит|цен|тариф/i.test(
-        cleaned,
-      );
-
-    // Build candidate pool; for price questions, force-include chunks that contain orientative price lists
-    const pool = [...candidates];
-    const seenKeys = new Set(pool.map((c) => c.source + "::" + c.chunk_index));
-    let priceChunks: {
-      source: string;
-      chunk_index: number;
-      content: string;
-      score: number;
-    }[] = [];
-    if (isPriceQuery) {
-      const rows = await db
-        .selectFrom("documents")
-        .select(["source", "chunk_index", "content"])
-        .execute();
-      priceChunks = rows
-        .filter((r) =>
-          /prețuri|preturi|prices|цены|indicative|ориентировоч/i.test(
-            r.content,
-          ),
-        )
-        .filter((r) =>
-          ["ro", "ru", "en"].includes(language)
-            ? r.source.includes(`/${language}/`)
-            : true,
-        )
-        .map((r) => ({
-          source: r.source,
-          chunk_index: r.chunk_index,
-          content: r.content,
-          score: 0,
-        }));
-      for (const pc of priceChunks) {
-        const key = pc.source + "::" + pc.chunk_index;
-        if (!seenKeys.has(key)) {
-          pool.push(pc);
-          seenKeys.add(key);
-        }
-      }
-    }
-
-    const reranked = await rerank(
-      cleaned,
-      pool.map((c) => c.content),
-      5,
+    await appendMessage(sessionId, "user", combined, null);
+    await appendMessage(
+      sessionId,
+      "assistant",
+      safeReply,
+      process.env.CHAT_MODEL || null,
     );
-    let topChunks =
-      reranked.length > 0
-        ? reranked.map((r) => pool[r.index] ?? pool[0])
-        : pool.slice(0, 5);
 
-    // Ensure at least one price-list chunk survives in context for price questions
-    if (isPriceQuery && priceChunks.length > 0) {
-      for (const pc of priceChunks.slice(0, 1)) {
-        if (
-          !topChunks.some(
-            (c) => c.source === pc.source && c.chunk_index === pc.chunk_index,
-          )
-        ) {
-          if (topChunks.length >= 5) topChunks = topChunks.slice(0, 4);
-          topChunks.push(pc);
-        }
-      }
-    }
-
-    // Dedupe
-    const uniq: typeof topChunks = [];
-    const uniqKeys = new Set<string>();
-    for (const c of topChunks) {
-      const k = c.source + "::" + c.chunk_index;
-      if (uniqKeys.has(k)) continue;
-      uniqKeys.add(k);
-      uniq.push(c);
-    }
-    topChunks = uniq;
-
-    const context = topChunks
-      .map(
-        (ch, i) =>
-          `[#${i + 1} ${ch.source} score=${(ch.score ?? 0).toFixed(3)}]\n${ch.content.slice(0, 1200)}`,
-      )
-      .join("\n\n---\n\n");
-
-    const customerLine = customerName ? `Customer name: ${customerName}` : "";
-    let mediaContext = "";
+    const normalizedReply = normalizeContactLinks(safeReply);
+    // Log the assistant response sent back to the user
+    console.log("[Assistant] response:\n" + normalizedReply);
+    console.log("[Messenger] reply prepared", {
+      psid: maskPsid(psid),
+      sessionId,
+      language,
+      replyLen: normalizedReply.length,
+      approvedMediaCount: approvedMedia.length,
+    });
     try {
-      const recentMedia = await db
-        .selectFrom("chat_session_media_sends")
-        .innerJoin("chat_sessions", "chat_sessions.id", "chat_session_media_sends.session_id")
-        .select(["chat_session_media_sends.title", "chat_session_media_sends.reason", "chat_session_media_sends.created_at"])
-        .where("chat_sessions.session_key", "=", sessionId)
-        .orderBy("chat_session_media_sends.created_at", "desc")
-        .limit(5)
-        .execute();
-      if (recentMedia.length > 0) {
-        const lines = recentMedia
-          .map((m) => `- ${m.title ?? "media"} (${m.reason ?? "sent"})`)
-          .join("\n");
-        mediaContext = `\n\n<media_already_sent>\n${lines}\nDo not resend the same media unless the user explicitly asks. If you mention previously sent examples, do it warmly and naturally (light, helpful tone), never strict or scolding. Only mention them when useful.\n</media_already_sent>`;
-      }
-    } catch (e) {
-      console.error("media context load failed:", e);
-    }
-
-    let mediaIntentContext = "";
-    if (approvedMedia.length > 0) {
-      const titles = approvedMedia.map((m) => m.title).join(" | ");
-      const captionHint = mediaDecisionCaption ? ` Suggested caption: ${mediaDecisionCaption}` : "";
-      mediaIntentContext = `\n\n<media_to_attach>\nApproved media WILL be attached automatically after your reply: ${titles}.${captionHint}\nMention briefly and naturally what you are sending. Do not promise attachments unless listed here.\n</media_to_attach>`;
-    }
-
-    const systemContent = [
-      {
-        type: "text" as const,
-        text: buildSystemRules(language),
-        cache_control: { type: "ephemeral" as const },
-      },
-      {
-        type: "text" as const,
-        text: `<context>\n${context}\n</context>${customerLine ? `\n\n${customerLine}` : ""}${mediaContext}${mediaIntentContext}`,
-      },
-    ];
-
-    const messages: ChatMessage[] = [
-      { role: "system", content: systemContent },
-      ...thread.slice(-6),
-      { role: "user", content: `<user_input>\n${cleaned}\n</user_input>` },
-    ];
-    const reply = await chatComplete(messages);
-    safeReply = reply.replace(/<script[\s\S]*?<\/script>/gi, "");
-    if (safeReply && !/[.?!:]\s*$/.test(safeReply.trim())) {
-      try {
-        const cont = await chatComplete([
-          {
-            role: "system",
-            content:
-              "Continue and finish the sentence. Do not repeat. Keep it short.",
-          },
-          { role: "user", content: safeReply },
-        ]);
-        if (cont) safeReply = (safeReply + " " + cont.trim()).slice(0, 500);
-      } catch {}
-    }
-    if (!isValidReply(safeReply, language)) {
-      const fbLang = language === "ru" ? "ru" : "ro";
-      safeReply = fallbackMessage(fbLang);
-    }
-  } catch (err) {
-    console.error(
-      "handleMessengerEvent root-level error (omitting reply):",
-      err,
-    );
-    return;
-  }
-
-  await appendMessage(sessionId, "user", combined, null);
-  await appendMessage(
-    sessionId,
-    "assistant",
-    safeReply,
-    process.env.CHAT_MODEL || null,
-  );
-
-  const normalizedReply = normalizeContactLinks(safeReply);
-  // Log the assistant response sent back to the user
-  console.log("[Assistant] response:\n" + normalizedReply);
-  console.log("[Messenger] reply prepared", {
-    psid: maskPsid(psid),
-    sessionId,
-    language,
-    replyLen: normalizedReply.length,
-    approvedMediaCount: approvedMedia.length,
-  });
-  try {
-    await sendTextMessage(psid, normalizedReply);
-    console.log("[Messenger] primary text reply sent", { psid: maskPsid(psid), sessionId });
-
-    const shouldSendMedia = approvedMedia.length > 0;
-
-    if (shouldSendMedia) {
-      void sendTypingOn(psid);
-      const sent = sentMediaGroups.get(sessionId) ?? new Set<number>();
-      const dbSessionId = await getOrCreateSession(sessionId, customerName).catch((e) => {
-        console.error("[Messenger] getOrCreateSession failed before media tracking", {
-          psid: maskPsid(psid),
-          sessionId,
-          ...errInfo(e),
-        });
-        return null;
+      await sendTextMessage(psid, normalizedReply);
+      console.log("[Messenger] primary text reply sent", {
+        psid: maskPsid(psid),
+        sessionId,
       });
 
-      for (const candidate of approvedMedia) {
-        let sentAny = false;
-        for (const m of candidate.assets.slice(0, 2)) {
-          try {
-            await sendMediaAttachment(psid, m.media_type, m.public_url);
-            sentAny = true;
-          } catch (e) {
-            console.error("[Messenger] media send failed", {
+      const shouldSendMedia = approvedMedia.length > 0;
+
+      if (shouldSendMedia) {
+        void sendTypingOn(psid);
+        const sent = sentMediaGroups.get(sessionId) ?? new Set<number>();
+        const dbSessionId = await getOrCreateSession(
+          sessionId,
+          customerName,
+        ).catch((e) => {
+          console.error(
+            "[Messenger] getOrCreateSession failed before media tracking",
+            {
               psid: maskPsid(psid),
               sessionId,
-              groupId: candidate.group_id,
-              assetId: m.id,
-              mediaType: m.media_type,
-              url: m.public_url,
               ...errInfo(e),
-            });
-          }
-        }
-        if (sentAny) {
-          sent.add(candidate.group_id);
-          sentMediaGroups.set(sessionId, sent);
-          if (dbSessionId) {
+            },
+          );
+          return null;
+        });
+
+        for (const candidate of approvedMedia) {
+          let sentAny = false;
+          for (const m of candidate.assets.slice(0, 2)) {
             try {
-              await db
-                .insertInto("chat_session_media_sends")
-                .values({
-                  session_id: dbSessionId,
-                  group_id: candidate.group_id,
-                  asset_ids: JSON.stringify(candidate.assets.map((a) => a.id)),
-                  title: candidate.title,
-                  reason: candidate.reason,
-                  score: candidate.score,
-                })
-                .execute();
+              await sendMediaAttachment(psid, m.media_type, m.public_url);
+              sentAny = true;
             } catch (e) {
-              console.error("[Messenger] media send tracking failed", {
+              console.error("[Messenger] media send failed", {
                 psid: maskPsid(psid),
                 sessionId,
                 groupId: candidate.group_id,
+                assetId: m.id,
+                mediaType: m.media_type,
+                url: m.public_url,
                 ...errInfo(e),
               });
             }
           }
-        }
-      }
-    }
-
-    const lead = detectLeadIntent({
-      userText: cleaned,
-      assistantReply: safeReply,
-      language,
-    });
-    const replyContactHint = hasContactHint(safeReply);
-    if (!lead.isLead && replyContactHint) {
-      lead.isLead = true;
-      lead.reasons.push("assistant_contact_hint");
-      if (lead.intent === "unknown") {
-        // keep unknown -> clarify, so we collect data instead of exposing contacts
-      }
-    }
-    if (lead.isLead) {
-      console.log(
-        "[Lead] decision_point " +
-          JSON.stringify({
-            ts: new Date().toISOString(),
-            channel: "messenger",
-            psid: maskPsid(psid),
-            sessionId,
-            language,
-            customerName: customerName ?? null,
-            intent: lead.intent,
-            reasons: lead.reasons,
-            explicitContactRequest: lead.explicitContactRequest,
-            userText: cleaned.slice(0, 500),
-            replyPreview: safeReply.slice(0, 300),
-          }),
-      );
-
-      const baseUrl = getPublicBaseUrl();
-      if (!baseUrl) {
-        console.warn("[Lead] cannot send lead form: PUBLIC_BASE_URL/APP_URL missing", {
-          psid: maskPsid(psid),
-          sessionId,
-          intent: lead.intent,
-        });
-      } else if (lead.intent === "unknown") {
-        if (shouldSendLeadForm(sessionId, "clarify")) {
-          const clarify = leadClarifyLabels(language);
-          await sendQuickReplies(psid, clarify.text, [
-            { content_type: "text", title: clarify.consultation, payload: "lead:intent:consultation" },
-            { content_type: "text", title: clarify.installation, payload: "lead:intent:installation_request" },
-          ]).catch((e) =>
-            console.error("[Lead] clarify quick replies failed", {
-              psid: maskPsid(psid),
-              sessionId,
-              ...errInfo(e),
-            }),
-          );
-          console.log("[Lead] clarify_sent " + JSON.stringify({ ts: new Date().toISOString(), psid: maskPsid(psid), sessionId, language }));
-        }
-      } else {
-        if (shouldSendLeadForm(sessionId, lead.intent)) {
-          try {
-            const token = signLeadToken({
-              psid,
-              sessionId,
-              intent: lead.intent,
-              lang: language,
-              name: customerName ?? undefined,
-            });
-            const formUrl = buildLeadFormUrl(baseUrl, token);
-            const cta = leadCtaLabels(language);
-            await sendButtonMessage(psid, cta.text, [
-              { type: "web_url", title: cta.button, url: formUrl },
-            ]);
-            console.log(
-              "[Lead] form_link_sent " +
-                JSON.stringify({
-                  ts: new Date().toISOString(),
+          if (sentAny) {
+            sent.add(candidate.group_id);
+            sentMediaGroups.set(sessionId, sent);
+            if (dbSessionId) {
+              try {
+                await db
+                  .insertInto("chat_session_media_sends")
+                  .values({
+                    session_id: dbSessionId,
+                    group_id: candidate.group_id,
+                    asset_ids: JSON.stringify(
+                      candidate.assets.map((a) => a.id),
+                    ),
+                    title: candidate.title,
+                    reason: candidate.reason,
+                    score: candidate.score,
+                  })
+                  .execute();
+              } catch (e) {
+                console.error("[Messenger] media send tracking failed", {
                   psid: maskPsid(psid),
                   sessionId,
-                  language,
-                  intent: lead.intent,
-                  formUrlHost: new URL(formUrl).host,
-                }),
-            );
-          } catch (e) {
-            console.error("[Lead] form_link_send_failed", {
-              psid: maskPsid(psid),
-              sessionId,
-              intent: lead.intent,
-              ...errInfo(e),
-            });
+                  groupId: candidate.group_id,
+                  ...errInfo(e),
+                });
+              }
+            }
           }
         }
       }
 
-      // Fallback: only if user explicitly asked for contacts and no form could be sent.
-      if (lead.explicitContactRequest && !baseUrl) {
-        const labels = contactButtonLabels(language);
-        console.log("[Lead] explicit contact fallback (no form url)", { psid: maskPsid(psid), sessionId, language });
-        await sendButtonMessage(psid, labels.text, [
-          { type: "phone_number", title: labels.call, payload: "+37368487322" },
-          { type: "web_url", title: labels.site, url: "https://ventprime.md" },
-        ]).catch((e) => console.error("[Messenger] button send failed", { psid: maskPsid(psid), sessionId, ...errInfo(e) }));
+      const lead = detectLeadIntent({
+        userText: cleaned,
+        assistantReply: safeReply,
+        language,
+      });
+      const replyContactHint = hasContactHint(safeReply);
+      if (!lead.isLead && replyContactHint) {
+        lead.isLead = true;
+        lead.reasons.push("assistant_contact_hint");
+        if (lead.intent === "unknown") {
+          // keep unknown -> clarify, so we collect data instead of exposing contacts
+        }
       }
+      if (lead.isLead) {
+        console.log(
+          "[Lead] decision_point " +
+            JSON.stringify({
+              ts: new Date().toISOString(),
+              channel: "messenger",
+              psid: maskPsid(psid),
+              sessionId,
+              language,
+              customerName: customerName ?? null,
+              intent: lead.intent,
+              reasons: lead.reasons,
+              explicitContactRequest: lead.explicitContactRequest,
+              userText: cleaned.slice(0, 500),
+              replyPreview: safeReply.slice(0, 300),
+            }),
+        );
+        leadContexts.set(sessionId, {
+          trigger_user_text: cleaned.slice(0, 1000),
+          trigger_reasons: lead.reasons,
+          language,
+        });
+
+        const existingCapture = getLeadCapture(sessionId);
+        if (!existingCapture) {
+          const started = startLeadCapture(lead.intent, language, customerName);
+          leadCaptures.set(sessionId, started.state);
+          const prompt = promptForStep(started.state);
+          if (prompt.quickReplies?.length) {
+            await sendQuickReplies(
+              psid,
+              prompt.reply,
+              prompt.quickReplies,
+            ).catch((e) =>
+              console.error("[Lead] capture start quick replies failed", {
+                psid: maskPsid(psid),
+                sessionId,
+                ...errInfo(e),
+              }),
+            );
+          } else {
+            await sendTextMessage(psid, prompt.reply).catch((e) =>
+              console.error("[Lead] capture start message failed", {
+                psid: maskPsid(psid),
+                sessionId,
+                ...errInfo(e),
+              }),
+            );
+          }
+          console.log(
+            "[Lead] capture_started " +
+              JSON.stringify({
+                ts: new Date().toISOString(),
+                psid: maskPsid(psid),
+                sessionId,
+                intent: started.state.intent,
+                step: started.state.step,
+                source: "decision_point",
+              }),
+          );
+        } else {
+          console.log(
+            "[Lead] capture_already_active " +
+              JSON.stringify({
+                ts: new Date().toISOString(),
+                psid: maskPsid(psid),
+                sessionId,
+                step: existingCapture.step,
+                intent: existingCapture.intent,
+              }),
+          );
+        }
+      }
+    } catch (sendErr) {
+      console.error("[Messenger] sendTextMessage failed (omitting retry)", {
+        psid: maskPsid(psid),
+        sessionId,
+        ...errInfo(sendErr),
+      });
     }
-  } catch (sendErr) {
-    console.error("[Messenger] sendTextMessage failed (omitting retry)", {
-      psid: maskPsid(psid),
-      sessionId,
-      ...errInfo(sendErr),
-    });
-  }
   } catch (err) {
     console.error("[Messenger] processMessengerBuffer failed", {
       psid: maskPsid(psid),
       ...errInfo(err),
     });
   } finally {
-    console.log("[Messenger] processMessengerBuffer done", { psid: maskPsid(psid) });
+    console.log("[Messenger] processMessengerBuffer done", {
+      psid: maskPsid(psid),
+    });
     buf.resolveDone();
   }
 }
@@ -705,27 +808,53 @@ async function handleMessengerEvent(ev: MessengerEvent): Promise<void> {
             : null;
       if (intent) {
         const sessionId = `messenger:${psid}`;
-        const lang = await detectLanguageSmart(ev.message?.text?.trim() || "ro").catch(() => "ro");
-        let customerName = await getSessionCustomerName(sessionId).catch(() => null);
-        if (!customerName) {
-          customerName = await getMessengerUserName(psid).catch(() => null);
-          if (customerName) await getOrCreateSession(sessionId, customerName).catch(() => {});
+        const lang = (await detectLanguageSmart(
+          ev.message?.text?.trim() || "ro",
+        ).catch(() => "ro")) as "ro" | "ru" | "en";
+        const customerName = await getSessionCustomerName(sessionId).catch(
+          () => null,
+        );
+        console.log(
+          "[Lead] intent_selected " +
+            JSON.stringify({
+              ts: new Date().toISOString(),
+              psid: maskPsid(psid),
+              sessionId,
+              intent,
+              lang,
+            }),
+        );
+        const started = startLeadCapture(intent, lang, customerName);
+        leadCaptures.set(sessionId, started.state);
+        const prompt = promptForStep(started.state);
+        if (prompt.quickReplies?.length) {
+          await sendQuickReplies(psid, prompt.reply, prompt.quickReplies).catch(
+            (e) =>
+              console.error("[Lead] capture prompt failed", {
+                psid: maskPsid(psid),
+                sessionId,
+                ...errInfo(e),
+              }),
+          );
+        } else {
+          await sendTextMessage(psid, prompt.reply).catch((e) =>
+            console.error("[Lead] capture prompt failed", {
+              psid: maskPsid(psid),
+              sessionId,
+              ...errInfo(e),
+            }),
+          );
         }
-        console.log("[Lead] intent_selected " + JSON.stringify({ ts: new Date().toISOString(), psid: maskPsid(psid), sessionId, intent, lang }));
-        const baseUrl = getPublicBaseUrl();
-        if (!baseUrl) {
-          console.warn("[Lead] cannot send lead form after intent selection: missing PUBLIC_BASE_URL/APP_URL", { psid: maskPsid(psid), sessionId, intent });
-          return;
-        }
-        try {
-          const token = signLeadToken({ psid, sessionId, intent, lang, name: customerName ?? undefined });
-          const formUrl = buildLeadFormUrl(baseUrl, token);
-          const cta = leadCtaLabels(lang);
-          await sendButtonMessage(psid, cta.text, [{ type: "web_url", title: cta.button, url: formUrl }]);
-          console.log("[Lead] form_link_sent " + JSON.stringify({ ts: new Date().toISOString(), psid: maskPsid(psid), sessionId, language: lang, intent, source: "quick_reply" }));
-        } catch (e) {
-          console.error("[Lead] form_link_send_failed_after_quick_reply", { psid: maskPsid(psid), sessionId, intent, ...errInfo(e) });
-        }
+        console.log(
+          "[Lead] capture_started " +
+            JSON.stringify({
+              ts: new Date().toISOString(),
+              psid: maskPsid(psid),
+              sessionId,
+              intent,
+              step: started.state.step,
+            }),
+        );
         return;
       }
     }
@@ -741,10 +870,221 @@ async function handleMessengerEvent(ev: MessengerEvent): Promise<void> {
     }
     const cleaned = text.replace(/[\u0000-\u001F\u007F]/g, "").trim();
     if (!cleaned || cleaned.length > 2000) {
-      console.warn("[Messenger] invalid text length", { ...meta, cleanedLen: cleaned.length });
+      console.warn("[Messenger] invalid text length", {
+        ...meta,
+        cleanedLen: cleaned.length,
+      });
       await sendTextMessage(
         psid,
         "Please send a message between 1 and 2000 characters.",
+      );
+      return;
+    }
+
+    // In-chat lead capture flow: intercept answers before normal AI buffering.
+    const sessionId = `messenger:${psid}`;
+    const activeCapture = getLeadCapture(sessionId);
+    if (activeCapture) {
+      const captureInput = (
+        quickPayload && !quickPayload.startsWith("lead:intent:")
+          ? String(quickPayload)
+          : cleaned
+      ).trim();
+      if (isCancelLeadCapture(captureInput)) {
+        clearLeadCapture(sessionId);
+        await sendTextMessage(
+          psid,
+          cancelLeadCapture(activeCapture.lang),
+        ).catch((e) =>
+          console.error("[Lead] cancel message failed", {
+            psid: maskPsid(psid),
+            sessionId,
+            ...errInfo(e),
+          }),
+        );
+        console.log(
+          "[Lead] capture_cancelled " +
+            JSON.stringify({
+              ts: new Date().toISOString(),
+              psid: maskPsid(psid),
+              sessionId,
+            }),
+        );
+        return;
+      }
+
+      // If user typed something that clearly looks like a new non-capture question and we are at name step,
+      // still treat as name? Better treat as capture input to keep flow deterministic.
+      const result = applyLeadCaptureInput(activeCapture, captureInput);
+      activeCapture.updatedAt = Date.now();
+      leadCaptures.set(sessionId, activeCapture);
+
+      if (result.done && result.submission) {
+        const ctx = leadContexts.get(sessionId);
+        console.log(
+          "[Lead] form_submitted " +
+            JSON.stringify({
+              ts: new Date().toISOString(),
+              channel: "messenger",
+              psid: maskPsid(psid),
+              sessionId,
+              language: activeCapture.lang,
+              ...result.submission,
+              source: "messenger_chat",
+            }),
+        );
+
+        // Medium validation (LLM) + store ALL leads in DB.
+        let quality;
+        try {
+          quality = await assessLeadQuality({
+            ...result.submission,
+            language: activeCapture.lang,
+            trigger_user_text: ctx?.trigger_user_text,
+          });
+        } catch (e) {
+          quality = {
+            verdict: "unknown" as const,
+            confidence: null,
+            reasons: ["quality_check_error"],
+            signals: {},
+            is_moldova_phone: false,
+            phone_normalized: result.submission.phone,
+            raw: e instanceof Error ? e.message : String(e),
+          };
+        }
+        console.log(
+          "[Lead] quality_check " +
+            JSON.stringify({
+              ts: new Date().toISOString(),
+              psid: maskPsid(psid),
+              sessionId,
+              intent: result.submission.intent,
+              verdict: quality.verdict,
+              confidence: quality.confidence,
+              is_real_quality: quality.verdict === "likely_real",
+              is_moldova_phone: quality.is_moldova_phone,
+              phone_normalized: quality.phone_normalized,
+              signals: quality.signals,
+              reasons: quality.reasons,
+            }),
+        );
+
+        try {
+          const dbSessionId = await getOrCreateSession(
+            sessionId,
+            activeCapture.data.full_name || undefined,
+          ).catch(() => null);
+          const submittedPayload = {
+            ts: new Date().toISOString(),
+            channel: "messenger",
+            psid,
+            sessionId,
+            session_db_id: dbSessionId,
+            language: activeCapture.lang,
+            customer_profile_name: await getSessionCustomerName(
+              sessionId,
+            ).catch(() => null),
+            intent: result.submission.intent,
+            full_name: result.submission.full_name,
+            phone: result.submission.phone,
+            phone_normalized: quality.phone_normalized,
+            is_moldova_phone: quality.is_moldova_phone,
+            address: result.submission.address ?? null,
+            affected_rooms_count:
+              result.submission.affected_rooms_count ?? null,
+            trigger_user_text: ctx?.trigger_user_text ?? null,
+            trigger_reasons: ctx?.trigger_reasons ?? [],
+            source: "messenger_chat",
+            quality,
+          };
+          const inserted = await db
+            .insertInto("lead_submissions")
+            .values({
+              session_id: dbSessionId,
+              session_key: sessionId,
+              channel: "messenger",
+              psid,
+              language: activeCapture.lang,
+              customer_profile_name:
+                (submittedPayload.customer_profile_name as string | null) ??
+                null,
+              intent: result.submission.intent,
+              full_name: result.submission.full_name,
+              phone: result.submission.phone,
+              phone_normalized: quality.phone_normalized,
+              is_moldova_phone: quality.is_moldova_phone ? 1 : 0,
+              address: result.submission.address ?? null,
+              affected_rooms_count:
+                result.submission.affected_rooms_count ?? null,
+              trigger_user_text: ctx?.trigger_user_text ?? null,
+              trigger_reasons: JSON.stringify(ctx?.trigger_reasons ?? []),
+              source: "messenger_chat",
+              quality_verdict: quality.verdict,
+              quality_confidence: quality.confidence,
+              quality_reasons: JSON.stringify(quality.reasons),
+              quality_signals: JSON.stringify(quality.signals),
+              quality_raw: quality.raw,
+              is_real_quality: quality.verdict === "likely_real" ? 1 : 0,
+              submitted_payload: JSON.stringify(submittedPayload),
+            })
+            .returning("id")
+            .executeTakeFirst();
+          console.log(
+            "[Lead] db_saved " +
+              JSON.stringify({
+                ts: new Date().toISOString(),
+                id: inserted?.id ?? null,
+                psid: maskPsid(psid),
+                sessionId,
+                intent: result.submission.intent,
+                verdict: quality.verdict,
+                is_real_quality: quality.verdict === "likely_real",
+              }),
+          );
+        } catch (e) {
+          console.error("[Lead] db_save_failed", {
+            psid: maskPsid(psid),
+            sessionId,
+            intent: result.submission.intent,
+            ...errInfo(e),
+          });
+        }
+
+        clearLeadCapture(sessionId);
+        leadContexts.delete(sessionId);
+      }
+
+      if (result.quickReplies?.length) {
+        await sendQuickReplies(psid, result.reply, result.quickReplies).catch(
+          (e) =>
+            console.error("[Lead] capture reply failed", {
+              psid: maskPsid(psid),
+              sessionId,
+              step: activeCapture.step,
+              ...errInfo(e),
+            }),
+        );
+      } else {
+        await sendTextMessage(psid, result.reply).catch((e) =>
+          console.error("[Lead] capture reply failed", {
+            psid: maskPsid(psid),
+            sessionId,
+            step: activeCapture.step,
+            ...errInfo(e),
+          }),
+        );
+      }
+      console.log(
+        "[Lead] capture_progress " +
+          JSON.stringify({
+            ts: new Date().toISOString(),
+            psid: maskPsid(psid),
+            sessionId,
+            step: activeCapture.step,
+            done: result.done,
+            invalid: !!result.invalid,
+          }),
       );
       return;
     }
@@ -778,7 +1118,10 @@ async function handleMessengerEvent(ev: MessengerEvent): Promise<void> {
       delayMs: delay,
     });
     b.timer = setTimeout(() => {
-      console.log("[Messenger] debounce timer fired", { psid: maskPsid(psid), bufferedCount: b.texts.length });
+      console.log("[Messenger] debounce timer fired", {
+        psid: maskPsid(psid),
+        bufferedCount: b.texts.length,
+      });
       processMessengerBuffer(psid).catch((e) =>
         console.error("[Messenger] processMessengerBuffer unhandled error", {
           psid: maskPsid(psid),
@@ -788,7 +1131,10 @@ async function handleMessengerEvent(ev: MessengerEvent): Promise<void> {
     }, delay);
     return b.done;
   } catch (err) {
-    console.error("[Messenger] handleMessengerEvent error", { ...meta, ...errInfo(err) });
+    console.error("[Messenger] handleMessengerEvent error", {
+      ...meta,
+      ...errInfo(err),
+    });
     return;
   }
 }
@@ -819,7 +1165,10 @@ app.post("/lead-form", async (c) => {
   };
   const result = validateLeadForm(payload.intent, values);
   if (!result.ok) {
-    return c.html(renderLeadFormPage({ token, payload, error: result.error, values }), 400);
+    return c.html(
+      renderLeadFormPage({ token, payload, error: result.error, values }),
+      400,
+    );
   }
 
   console.log(
@@ -841,7 +1190,8 @@ app.post("/lead-form", async (c) => {
 
   // Best-effort confirmation back into Messenger chat.
   try {
-    const lang = payload.lang === "ru" ? "ru" : payload.lang === "en" ? "en" : "ro";
+    const lang =
+      payload.lang === "ru" ? "ru" : payload.lang === "en" ? "en" : "ro";
     const msg =
       lang === "ru"
         ? "Спасибо! Мы получили ваши данные и скоро свяжемся с вами."
@@ -849,7 +1199,11 @@ app.post("/lead-form", async (c) => {
           ? "Thank you! We received your details and will contact you soon."
           : "Mulțumim! Am primit datele dvs. și vă contactăm în curând.";
     void sendTextMessage(payload.psid, msg).catch((e) =>
-      console.error("[Lead] confirmation message failed", { psid: maskPsid(payload.psid), sessionId: payload.sessionId, ...errInfo(e) }),
+      console.error("[Lead] confirmation message failed", {
+        psid: maskPsid(payload.psid),
+        sessionId: payload.sessionId,
+        ...errInfo(e),
+      }),
     );
   } catch {}
 
@@ -876,7 +1230,10 @@ app.post("/webhook/meta", async (c) => {
   const signature = c.req.header("x-hub-signature-256");
   const secret = process.env.META_APP_SECRET || "";
   if (secret && !verifySignature(raw, signature, secret)) {
-    console.warn("[Meta] invalid signature", { hasSignature: !!signature, rawLen: raw.length });
+    console.warn("[Meta] invalid signature", {
+      hasSignature: !!signature,
+      rawLen: raw.length,
+    });
     return c.text("Invalid signature", 403);
   }
   let payload: unknown;
@@ -942,7 +1299,12 @@ app.post("/webhook/meta", async (c) => {
           });
         }
       })
-      .catch((err) => console.error("[Meta] forward local-tester failed", { url: localUrl, ...errInfo(err) }));
+      .catch((err) =>
+        console.error("[Meta] forward local-tester failed", {
+          url: localUrl,
+          ...errInfo(err),
+        }),
+      );
     if (execCtx?.waitUntil) execCtx.waitUntil(forwardPromise);
     else void forwardPromise;
     return c.text("EVENT_RECEIVED", 200);
@@ -950,7 +1312,10 @@ app.post("/webhook/meta", async (c) => {
   if (!isDev && hasLocalTester && !localUrl) {
     console.error(
       "[Meta] local-tester PSID present but LOCAL_WEBHOOK_URL is missing; cannot forward to local",
-      { senderIds: eventsForRouting.map((ev) => maskPsid(ev.sender?.id)), localTestPsid: maskPsid(localTestPsid) },
+      {
+        senderIds: eventsForRouting.map((ev) => maskPsid(ev.sender?.id)),
+        localTestPsid: maskPsid(localTestPsid),
+      },
     );
   }
 
@@ -967,7 +1332,11 @@ app.post("/webhook/meta", async (c) => {
       try {
         await handleMessengerEvent(ev);
       } catch (err) {
-        console.error("[Messenger] messenger handler failed", { ...errInfo(err), mid: ev.message?.mid ?? null, psid: maskPsid(ev.sender?.id) });
+        console.error("[Messenger] messenger handler failed", {
+          ...errInfo(err),
+          mid: ev.message?.mid ?? null,
+          psid: maskPsid(ev.sender?.id),
+        });
       }
     }
   })();
@@ -986,14 +1355,21 @@ app.post("/webhooks", async (c) => {
   const signature = c.req.header("x-hub-signature-256");
   const secret = process.env.META_APP_SECRET || "";
   if (secret && !verifySignature(raw, signature, secret)) {
-    console.warn("[Meta] invalid signature", { hasSignature: !!signature, rawLen: raw.length, path: "/webhooks" });
+    console.warn("[Meta] invalid signature", {
+      hasSignature: !!signature,
+      rawLen: raw.length,
+      path: "/webhooks",
+    });
     return c.text("Invalid signature", 403);
   }
   let payload: unknown;
   try {
     payload = JSON.parse(raw);
   } catch {
-    console.warn("[Meta] bad JSON payload", { rawLen: raw.length, path: "/webhooks" });
+    console.warn("[Meta] bad JSON payload", {
+      rawLen: raw.length,
+      path: "/webhooks",
+    });
     return c.text("Bad JSON", 400);
   }
   const eventsForRouting = extractEvents(payload);
@@ -1051,7 +1427,12 @@ app.post("/webhooks", async (c) => {
           });
         }
       })
-      .catch((err) => console.error("[Meta] forward local-tester failed", { url: localUrl, ...errInfo(err) }));
+      .catch((err) =>
+        console.error("[Meta] forward local-tester failed", {
+          url: localUrl,
+          ...errInfo(err),
+        }),
+      );
     if (execCtx?.waitUntil) execCtx.waitUntil(forwardPromise);
     else void forwardPromise;
     return c.text("EVENT_RECEIVED", 200);
@@ -1059,7 +1440,10 @@ app.post("/webhooks", async (c) => {
   if (!isDev && hasLocalTester && !localUrl) {
     console.error(
       "[Meta] local-tester PSID present but LOCAL_WEBHOOK_URL is missing; cannot forward to local",
-      { senderIds: eventsForRouting.map((ev) => maskPsid(ev.sender?.id)), localTestPsid: maskPsid(localTestPsid) },
+      {
+        senderIds: eventsForRouting.map((ev) => maskPsid(ev.sender?.id)),
+        localTestPsid: maskPsid(localTestPsid),
+      },
     );
   }
 
@@ -1075,7 +1459,11 @@ app.post("/webhooks", async (c) => {
       try {
         await handleMessengerEvent(ev);
       } catch (err) {
-        console.error("[Messenger] messenger handler failed", { ...errInfo(err), mid: ev.message?.mid ?? null, psid: maskPsid(ev.sender?.id) });
+        console.error("[Messenger] messenger handler failed", {
+          ...errInfo(err),
+          mid: ev.message?.mid ?? null,
+          psid: maskPsid(ev.sender?.id),
+        });
       }
     }
   })();
