@@ -106,14 +106,23 @@ export interface Database {
   };
 }
 
-const url = process.env.TURSO_DATABASE_URL as string;
+function createDb(): Kysely<Database> {
+  return new Kysely<Database>({
+    dialect: new LibsqlDialect({
+      url: process.env.TURSO_DATABASE_URL as string,
+      authToken: process.env.TURSO_AUTH_TOKEN,
+    }),
+  });
+}
 
-export const db = new Kysely<Database>({
-  dialect: new LibsqlDialect({
-    url,
-    authToken: process.env.TURSO_AUTH_TOKEN,
-  }),
-});
+// Module-live binding: other modules import `db` and will see updates after resetDb().
+export let db = createDb();
+
+// Cloudflare Workers reuse module scope across requests; libsql keeps request-bound
+// internal promises, so recreate the client per request to avoid cross-request errors.
+export function resetDb(): void {
+  db = createDb();
+}
 
 export async function closeDb(): Promise<void> {
   await db.destroy();
