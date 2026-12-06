@@ -18,6 +18,8 @@ import {
   logEvent,
   normalizeContactLinks,
   hasContactHint,
+  hasDanglingLeadQuestionPromise,
+  stripDanglingLeadQuestionPromise,
   isValidReply,
   fallbackMessage,
   type MessengerEvent,
@@ -42,6 +44,7 @@ import {
   type LeadIntent,
   type LeadCaptureState,
 } from "./lib/lead.js";
+import { decideLeadIntentFallback } from "./lib/leadIntentDecision.js";
 import { assessLeadQuality } from "./lib/leadQuality.js";
 import {
   verifyLeadToken,
@@ -861,9 +864,77 @@ async function processMessengerBuffer(psid: string): Promise<void> {
         }
       }
 
-      const existingCapture = getLeadCapture(sessionId);
-      const shouldStartCapture =
+      let existingCapture = getLeadCapture(sessionId);
+      let shouldStartCapture =
         lead.isLead && !existingCapture && !leadSubmitted;
+      let decisionLeadStart: { intent: LeadIntent; reason: string } | null =
+        null;
+
+      const hasDanglingPromise =
+        !shouldStartCapture &&
+        !existingCapture &&
+        !leadSubmitted &&
+        hasDanglingLeadQuestionPromise(normalizedReply);
+
+      // Semantic fallback (Decisions API): only when deterministic detection missed,
+      // no capture is active, and reply looks like a contact/handoff CTA.
+      // Skip when dangling promise is already caught deterministically.
+      if (
+        !shouldStartCapture &&
+        !existingCapture &&
+        !leadSubmitted &&
+        !hasDanglingPromise
+      ) {
+        const maybeHandoffCta =
+          /(?:свяж(?:емся|итесь|усь)|перезвон|консультант\s+может|contact(?:ați|ati)?-?ne|v(?:ă|a)\s+contact(?:ă|a)m|te\s+contact(?:ă|a)m|ne\s+pute(?:ț|t)i\s+contacta|programare|consulta(?:ț|t)ie|instal(?:are|ație)|cerere|call you|reach out|get in touch|installation request|consultation)/i.test(
+            normalizedReply,
+          );
+        if (maybeHandoffCta) {
+          const decision = await decideLeadIntentFallback({
+            language,
+            userText: cleaned,
+            assistantReply: normalizedReply,
+            previousAssistantText: lastAssistantText,
+            deterministicReasons: lead.reasons,
+          });
+          if (decision.start_capture) {
+            decisionLeadStart = {
+              intent: decision.intent,
+              reason: decision.reason,
+            };
+            lead.isLead = true;
+            if (lead.intent === "unknown" && decision.intent !== "unknown") {
+              lead.intent = decision.intent;
+            }
+            lead.reasons.push(decision.reason);
+            console.log(
+              "[Lead] decision_fallback_start " +
+                JSON.stringify({
+                  ts: new Date().toISOString(),
+                  psid: maskPsid(psid),
+                  sessionId,
+                  intent: decision.intent,
+                  confidence: decision.confidence,
+                  reason: decision.reason,
+                }),
+            );
+          } else {
+            console.log(
+              "[Lead] decision_fallback_no_start " +
+                JSON.stringify({
+                  ts: new Date().toISOString(),
+                  psid: maskPsid(psid),
+                  sessionId,
+                  reason: decision.reason,
+                  confidence: decision.confidence,
+                }),
+            );
+          }
+        }
+      }
+
+      const shouldRecoverWithCapturePrompt =
+        hasDanglingPromise || Boolean(decisionLeadStart);
 
       if (shouldStartCapture) {
         // Do NOT send the LLM's freeform reply when starting capture: it often
@@ -935,14 +1006,94 @@ async function processMessengerBuffer(psid: string): Promise<void> {
               source: "decision_point",
             }),
         );
-      } else {
+      } else if (shouldRecoverWithCapturePrompt) {
+        // Safety net: model promised future questions or semantic fallback detected handoff.
+        // Send the useful answer (without dangling promise) then ask a real capture question.
+        const cleanedAnswer = stripDanglingLeadQuestionPromise(normalizedReply);
+        const recoveryIntent: LeadIntent =
+          decisionLeadStart?.intent && decisionLeadStart.intent !== "unknown"
+            ? decisionLeadStart.intent
+            : lead.intent !== "unknown"
+              ? lead.intent
+              : "unknown";
+        const started = startLeadCapture(
+          recoveryIntent,
+          language,
+          customerName,
+        );
+        leadCaptures.set(sessionId, started.state);
+        leadContexts.set(sessionId, {
+          trigger_user_text: cleaned.slice(0, 1000),
+          trigger_reasons: [...lead.reasons, "capture_prompt_recovered"],
+          language,
+        });
+        const prompt = promptForStep(started.state);
+        const finalReply = cleanedAnswer
+          ? `${cleanedAnswer}\n\n${prompt.reply}`
+          : prompt.reply;
+
         await appendMessage(
           sessionId,
           "assistant",
-          safeReply,
+          finalReply,
           process.env.CHAT_MODEL || null,
         );
-        await sendTextMessage(psid, normalizedReply);
+        if (prompt.quickReplies?.length) {
+          await sendQuickReplies(psid, finalReply, prompt.quickReplies).catch(
+            (e) =>
+              console.error("[Lead] dangling-promise recovery send failed", {
+                psid: maskPsid(psid),
+                sessionId,
+                ...errInfo(e),
+              }),
+          );
+        } else {
+          await sendTextMessage(psid, finalReply).catch((e) =>
+            console.error("[Lead] dangling-promise recovery send failed", {
+              psid: maskPsid(psid),
+              sessionId,
+              ...errInfo(e),
+            }),
+          );
+        }
+
+        console.warn(
+          "[Lead] dangling_promise_recovered " +
+            JSON.stringify({
+              ts: new Date().toISOString(),
+              psid: maskPsid(psid),
+              sessionId,
+              language,
+              intent: started.state.intent,
+              step: started.state.step,
+              leadIntent: lead.intent,
+              leadReasons: lead.reasons,
+              originalReplyPreview: normalizedReply.slice(0, 300),
+            }),
+        );
+      } else {
+        const outgoingReply = hasDanglingLeadQuestionPromise(normalizedReply)
+          ? stripDanglingLeadQuestionPromise(normalizedReply) || normalizedReply
+          : normalizedReply;
+        if (outgoingReply !== normalizedReply) {
+          console.warn(
+            "[Lead] dangling_promise_stripped " +
+              JSON.stringify({
+                ts: new Date().toISOString(),
+                psid: maskPsid(psid),
+                sessionId,
+                leadSubmitted,
+                hadExistingCapture: !!existingCapture,
+              }),
+          );
+        }
+        await appendMessage(
+          sessionId,
+          "assistant",
+          outgoingReply,
+          process.env.CHAT_MODEL || null,
+        );
+        await sendTextMessage(psid, outgoingReply);
         console.log("[Messenger] primary text reply sent", {
           psid: maskPsid(psid),
           sessionId,
@@ -1131,7 +1282,7 @@ async function handleLeadCaptureTurn(
       "Answer the user's question first. Do not repeat the full data-request list.",
     ].join("\n");
     try {
-      const safeReply = await generateLeadAwareReply({
+      let safeReply = await generateLeadAwareReply({
         sessionId,
         cleaned: text,
         language: state.lang,
@@ -1139,6 +1290,17 @@ async function handleLeadCaptureTurn(
         leadSubmitted: !!opts?.leadSubmitted,
         extraFacts,
       });
+      if (hasDanglingLeadQuestionPromise(safeReply)) {
+        safeReply = stripDanglingLeadQuestionPromise(safeReply) || safeReply;
+        console.warn(
+          "[Lead] dangling_promise_stripped_passthrough " +
+            JSON.stringify({
+              ts: new Date().toISOString(),
+              psid: maskPsid(psid),
+              sessionId,
+            }),
+        );
+      }
       await appendMessage(
         sessionId,
         "assistant",

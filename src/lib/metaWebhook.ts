@@ -51,6 +51,33 @@ export function hasContactHint(text: string): boolean {
   );
 }
 
+const DANGLING_LEAD_PROMISE_RE =
+  /(?:întreb(?:ă|a)ri(?:le)?\s+care\s+vor\s+ap(?:ă|a)rea|sistemul\s+v(?:ă|a)\s+va\s+(?:întreba|intreba|pune|adresa).{0,30}întreb(?:ă|a)ri|sistemul\s+va\s+(?:întreba|pune|adresa).{0,30}întreb(?:ă|a)ri|vor\s+ap(?:ă|a)rea\s+în\s+chat|вопрос(?:ы|ов),?\s+котор(?:ые|ых)\s+появ(?:ятс|ит)|систем(?:а|ой)\s+(?:задаст|спросит|задать|отправит).{0,30}вопрос|появ(?:ятс|ит)ся\s+в\s+чат(?:е)?|questions?\s+(?:that\s+)?will\s+appear|system\s+will\s+ask\s+(?:you\s+)?(?:the\s+)?(?:required\s+)?questions?)/i;
+
+export function hasDanglingLeadQuestionPromise(text: string): boolean {
+  return DANGLING_LEAD_PROMISE_RE.test(text || "");
+}
+
+export function stripDanglingLeadQuestionPromise(text: string): string {
+  const raw = (text || "").trim();
+  if (!raw) return raw;
+  if (!hasDanglingLeadQuestionPromise(raw)) return raw;
+
+  const parts = raw
+    .split(/(?<=[.!?])\s+|\n+/)
+    .map((p) => p.trim())
+    .filter(Boolean);
+  const kept = parts.filter((p) => !DANGLING_LEAD_PROMISE_RE.test(p));
+  if (kept.length > 0) return kept.join(" ").trim();
+
+  // Fallback: remove the matched clause and clean up punctuation/whitespace.
+  return raw
+    .replace(DANGLING_LEAD_PROMISE_RE, "")
+    .replace(/\s{2,}/g, " ")
+    .replace(/\s+([,.!?])/g, "$1")
+    .trim();
+}
+
 export function normalizeContactLinks(text: string): string {
   // Messenger does not render Markdown; convert [label](url) to "label (url)" so the raw scheme stays tappable
   let out = text.replace(/\[([^\]]+)\]\(([^)]+)\)/g, "$1 ($2)");

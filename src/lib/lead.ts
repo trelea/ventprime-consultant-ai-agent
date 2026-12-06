@@ -29,7 +29,7 @@ const RE = {
   address:
     /(?:adresa|adresă|\bstrada\b|\bstr\.|\bbloc\b|apartament|\bap\.|\baddress\b|\bstreet\b|адрес|улиц|дом|квартир)/i,
   intent:
-    /(?:\bvreau\b|\bdoresc\b|ma intereseaza|mă interesează|sunt interesat|sunt interesata|interesat|interesata|as dori|aș dori|cum procedam|cum procedăm|pasii urmatori|pașii următori|\bwhen can\b|\bi want\b|\bi need\b|\bwe need\b|\binterested\b|\bready\b|let's do it|хочу|мне нужно|интересует|готов|как заказать|как записаться)/i,
+    /(?:\bvreau\b|\bdoresc\b|ma intereseaza|mă interesează|sunt interesat|sunt interesata|interesat|interesata|as dori|aș dori|as vrea|aș vrea|cum procedam|cum procedăm|pasii urmatori|pașii următori|\bwhen can\b|\bi want\b|\bi need\b|\bi would like\b|\bwe need\b|\binterested\b|\bready\b|let's do it|хочу|хотел|хотела|хотели|хотим|мне нужно|интересует|готов|как заказать|как записаться)/i,
   contactRequest:
     /(?:contactati-?ma|contacteaza-?ma|contactează-mă|contactați-mă|vreau sa fiu contactat|vreau să fiu contactat|luati legatura|luați legătura|contact me|get in touch|reach me|свяжитесь со мной|свяжитесь|напишите мне)/i,
   // Short affirmative/continue replies (used only with conversation context).
