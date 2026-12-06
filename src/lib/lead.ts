@@ -286,8 +286,8 @@ function fieldListMessage(l: "ro" | "ru" | "en", fields: LeadField[]): string {
       : l === "en"
         ? "Could you send everything in one message?"
         : "Mi le puteți trimite într-un singur mesaj?";
-  const bullets = fields.map((f) => `• ${FIELD_LABELS[l][f]}`).join("\n");
-  return `${intro}\n${bullets}\n${outro}`;
+  const numbered = fields.map((f, i) => `${i + 1}. ${FIELD_LABELS[l][f]}`).join("\n");
+  return `${intro}\n\n${numbered}\n\n${outro}`;
 }
 
 function missingReply(
@@ -309,9 +309,12 @@ function missingReply(
           ? "Please check these details:"
           : "Verificați, vă rog, aceste date:";
     parts.push(head);
-    for (const f of invalid) parts.push(`• ${invalidFieldMessage(l, f)}`);
+    invalid.forEach((f, i) => {
+      parts.push(`${i + 1}. ${invalidFieldMessage(l, f)}`);
+    });
   }
   if (missing.length) {
+    if (parts.length > 0) parts.push("");
     const head =
       l === "ru"
         ? "Ещё нужно:"
@@ -319,7 +322,9 @@ function missingReply(
           ? "I still need:"
           : "Mai am nevoie de:";
     parts.push(head);
-    for (const f of missing) parts.push(`• ${FIELD_LABELS[l][f]}`);
+    missing.forEach((f, i) => {
+      parts.push(`${i + 1}. ${FIELD_LABELS[l][f]}`);
+    });
   }
   const outro =
     l === "ru"
@@ -327,7 +332,7 @@ function missingReply(
       : l === "en"
         ? "Could you send it in one message?"
         : "Mi le puteți trimite într-un singur mesaj?";
-  return `${parts.join("\n")}\n${outro}`;
+  return `${parts.join("\n")}\n\n${outro}`;
 }
 
 function invalidFieldMessage(l: "ro" | "ru" | "en", f: LeadField): string {
