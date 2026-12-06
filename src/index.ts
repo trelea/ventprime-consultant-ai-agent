@@ -20,6 +20,8 @@ import {
   hasContactHint,
   hasDanglingLeadQuestionPromise,
   stripDanglingLeadQuestionPromise,
+  hasLeadCommitmentClaim,
+  stripLeadCommitmentClaims,
   isValidReply,
   fallbackMessage,
   type MessengerEvent,
@@ -167,7 +169,10 @@ function getPendingSchedule(sessionId: string): PendingScheduleState | null {
   return s;
 }
 
-function setPendingSchedule(sessionId: string, state: PendingScheduleState): void {
+function setPendingSchedule(
+  sessionId: string,
+  state: PendingScheduleState,
+): void {
   pendingScheduleBySession.set(sessionId, { ...state, updatedAt: Date.now() });
 }
 
@@ -229,7 +234,8 @@ async function getLatestLeadSubmission(
           created_at: String((row as any).created_at),
           intent: (row as any).intent ?? null,
           preferred_install_date: (row as any).preferred_install_date ?? null,
-          preferred_install_weekday: (row as any).preferred_install_weekday ?? null,
+          preferred_install_weekday:
+            (row as any).preferred_install_weekday ?? null,
           preferred_install_time: (row as any).preferred_install_time ?? null,
         }
       : null;
@@ -270,7 +276,11 @@ async function updateLeadSubmissionSchedule(input: {
     .executeTakeFirst();
   let payload: any = {};
   if (row?.submitted_payload) {
-    try { payload = JSON.parse(String((row as any).submitted_payload)); } catch { payload = {}; }
+    try {
+      payload = JSON.parse(String((row as any).submitted_payload));
+    } catch {
+      payload = {};
+    }
   }
   payload.preferred_install_schedule = {
     date: input.date,
@@ -297,7 +307,9 @@ async function updateLeadSubmissionSchedule(input: {
   submittedLeadCache.delete(input.sessionKey);
 }
 
-function getLeadElapsedMinutes(createdAt: string | null | undefined): number | null {
+function getLeadElapsedMinutes(
+  createdAt: string | null | undefined,
+): number | null {
   if (!createdAt) return null;
   const raw = String(createdAt).trim();
   if (!raw) return null;
@@ -312,7 +324,15 @@ function looksLikeQuestion(text: string): boolean {
   const t = (text || "").trim();
   if (!t) return false;
   if (/[?？]/.test(t)) return true;
-  return /^(?:ce|cum|care|cand|când|unde|de ce|cat|cât|poate|puteti|puteți|imi puteti|îmi puteți|explica|explicati|explicați|spune|spuneti|spuneți|vreau sa stiu|vreau să știu|arata|arată|compar|what|how|why|when|where|which|can you|could you|tell me|explain|do you|does it|is it|что|как|почему|зачем|когда|где|какой|какая|какие|можно|можете|подскажите|расскажите|объясните|хочу понять|хочу узнать|расскажи|покажи)\b/i.test(
+  if (
+    /^(?:ce|cum|care|cand|când|unde|de ce|cat|cât|poate|puteti|puteți|imi puteti|îmi puteți|explica|explicati|explicați|spune|spuneti|spuneți|vreau sa stiu|vreau să știu|arata|arată|compar|what|how|why|when|where|which|can you|could you|tell me|explain|do you|does it|is it|что|как|почему|зачем|когда|где|куда|кому|откуда|сколько|какой|какая|какие|можно|можете|подскажите|расскажите|объясните|хочу понять|хочу узнать|расскажи|покажи)\b/i.test(
+      t,
+    )
+  ) {
+    return true;
+  }
+  // Short follow-up questions often omit "?": "а куда он позвонит", "а на какой номер"
+  return /\b(?:куда|какой номер|на какой|почему|зачем|когда|где|сколько|откуда|кому|how come|which number|what number|unde anume|la ce numar|la ce număr|pe ce numar|pe ce număr)\b/i.test(
     t,
   );
 }
@@ -636,32 +656,57 @@ async function processMessengerBuffer(psid: string): Promise<void> {
     }
 
     // Post-submit installation schedule preference: update existing lead, no new lead, no personal data re-ask.
-    if (leadSubmitted && !activeCapture && latestLead && latestLead.intent === "installation_request") {
+    if (
+      leadSubmitted &&
+      !activeCapture &&
+      latestLead &&
+      latestLead.intent === "installation_request"
+    ) {
       const pendingSchedule = getPendingSchedule(sessionId);
       const scheduleLike = looksLikeSchedulePreference(cleaned);
       if (pendingSchedule || scheduleLike) {
         const languageSched = await detectLanguageSmart(cleaned);
-        const langSched = (languageSched === "ru" || languageSched === "en" ? languageSched : "ro") as "ro" | "ru" | "en";
-        const existingSchedule = (latestLead.preferred_install_date || latestLead.preferred_install_time)
-          ? {
-              date: latestLead.preferred_install_date,
-              weekday: latestLead.preferred_install_weekday,
-              time: latestLead.preferred_install_time,
-            }
-          : null;
+        const langSched = (
+          languageSched === "ru" || languageSched === "en"
+            ? languageSched
+            : "ro"
+        ) as "ro" | "ru" | "en";
+        const existingSchedule =
+          latestLead.preferred_install_date || latestLead.preferred_install_time
+            ? {
+                date: latestLead.preferred_install_date,
+                weekday: latestLead.preferred_install_weekday,
+                time: latestLead.preferred_install_time,
+              }
+            : null;
         const contextMessages: string[] = [];
         if (existingSchedule) {
-          const parts = [existingSchedule.weekday, existingSchedule.date, existingSchedule.time].filter(Boolean).join(" ");
+          const parts = [
+            existingSchedule.weekday,
+            existingSchedule.date,
+            existingSchedule.time,
+          ]
+            .filter(Boolean)
+            .join(" ");
           contextMessages.push(`[Programare preferată deja salvată: ${parts}]`);
         }
-        const rawMessages = [...(pendingSchedule?.rawMessages || []), cleaned].slice(-8);
+        const rawMessages = [
+          ...(pendingSchedule?.rawMessages || []),
+          cleaned,
+        ].slice(-8);
         const scheduleResultRaw = await extractPreferredInstallSchedule({
           messages: [...contextMessages, ...rawMessages],
           lang: langSched,
         });
         let scheduleResult = scheduleResultRaw;
-        if (scheduleResult.status === "partial" || scheduleResult.status === "invalid") {
-          const merged = mergeScheduleWithSaved(scheduleResult, existingSchedule);
+        if (
+          scheduleResult.status === "partial" ||
+          scheduleResult.status === "invalid"
+        ) {
+          const merged = mergeScheduleWithSaved(
+            scheduleResult,
+            existingSchedule,
+          );
           if (merged) scheduleResult = merged;
         }
 
@@ -672,7 +717,10 @@ async function processMessengerBuffer(psid: string): Promise<void> {
         } else {
           let replySched = "";
           if (scheduleResult.status === "valid") {
-            const hadExisting = !!(latestLead.preferred_install_date || latestLead.preferred_install_time);
+            const hadExisting = !!(
+              latestLead.preferred_install_date ||
+              latestLead.preferred_install_time
+            );
             await updateLeadSubmissionSchedule({
               sessionKey: sessionId,
               leadSubmissionId: latestLead.id,
@@ -696,7 +744,10 @@ async function processMessengerBuffer(psid: string): Promise<void> {
             });
             clearPendingSchedule(sessionId);
             replySched = buildScheduleNoPreferenceMessage(langSched);
-          } else if (scheduleResult.status === "partial" || scheduleResult.status === "invalid") {
+          } else if (
+            scheduleResult.status === "partial" ||
+            scheduleResult.status === "invalid"
+          ) {
             setPendingSchedule(sessionId, {
               sessionId,
               leadSubmissionId: latestLead.id,
@@ -709,8 +760,15 @@ async function processMessengerBuffer(psid: string): Promise<void> {
           }
 
           if (replySched) {
-            await appendMessage(sessionId, "user", cleaned, null).catch(() => {});
-            await appendMessage(sessionId, "assistant", replySched, process.env.CHAT_MODEL || null).catch(() => {});
+            await appendMessage(sessionId, "user", cleaned, null).catch(
+              () => {},
+            );
+            await appendMessage(
+              sessionId,
+              "assistant",
+              replySched,
+              process.env.CHAT_MODEL || null,
+            ).catch(() => {});
             await sendTextMessage(psid, replySched).catch((e) =>
               console.error("[Lead] schedule update reply failed", {
                 psid: maskPsid(psid),
@@ -719,17 +777,20 @@ async function processMessengerBuffer(psid: string): Promise<void> {
                 ...errInfo(e),
               }),
             );
-            console.log("[Lead] schedule_update " + JSON.stringify({
-              ts: new Date().toISOString(),
-              psid: maskPsid(psid),
-              sessionId,
-              leadSubmissionId: latestLead.id,
-              status: scheduleResult.status,
-              date: scheduleResult.date,
-              weekday: scheduleResult.weekday,
-              time: scheduleResult.time,
-              reason: scheduleResult.reason,
-            }));
+            console.log(
+              "[Lead] schedule_update " +
+                JSON.stringify({
+                  ts: new Date().toISOString(),
+                  psid: maskPsid(psid),
+                  sessionId,
+                  leadSubmissionId: latestLead.id,
+                  status: scheduleResult.status,
+                  date: scheduleResult.date,
+                  weekday: scheduleResult.weekday,
+                  time: scheduleResult.time,
+                  reason: scheduleResult.reason,
+                }),
+            );
             return;
           }
         }
@@ -1193,7 +1254,10 @@ async function processMessengerBuffer(psid: string): Promise<void> {
 
       let existingCapture = getLeadCapture(sessionId);
       let shouldStartCapture =
-        lead.isLead && !existingCapture && !leadSubmitted && !lateContactComplaint;
+        lead.isLead &&
+        !existingCapture &&
+        !leadSubmitted &&
+        !lateContactComplaint;
       let decisionLeadStart: { intent: LeadIntent; reason: string } | null =
         null;
 
@@ -1215,7 +1279,7 @@ async function processMessengerBuffer(psid: string): Promise<void> {
         !lateContactComplaint
       ) {
         const maybeHandoffCta =
-          /(?:свяж(?:емся|итесь|усь)|перезвон|консультант\s+может|contact(?:ați|ati)?-?ne|v(?:ă|a)\s+contact(?:ă|a)m|te\s+contact(?:ă|a)m|ne\s+pute(?:ț|t)i\s+contacta|programare|consulta(?:ț|t)ie|instal(?:are|ație)|cerere|call you|reach out|get in touch|installation request|consultation)/i.test(
+          /(?:свяж(?:емся|итесь|усь)|перезвон|позвон|консультац|оформ|заявк|запис|звонок|специалист|мастер|менеджер|contact(?:ați|ati)?-?ne|v(?:ă|a)\s+contact(?:ă|a)m|te\s+contact(?:ă|a)m|ne\s+pute(?:ț|t)i\s+contacta|programare|consulta(?:ț|t)ie|instal(?:are|ație)|cerere|call you|reach out|get in touch|installation request|consultation)/i.test(
             normalizedReply,
           );
         if (maybeHandoffCta) {
@@ -1357,8 +1421,9 @@ async function processMessengerBuffer(psid: string): Promise<void> {
           language,
         });
         const prompt = promptForStep(started.state);
-        const finalReply = cleanedAnswer
-          ? `${cleanedAnswer}\n\n${prompt.reply}`
+        const safeCleanedAnswer = stripLeadCommitmentClaims(cleanedAnswer);
+        const finalReply = safeCleanedAnswer
+          ? `${safeCleanedAnswer}\n\n${prompt.reply}`
           : prompt.reply;
 
         await appendMessage(
@@ -1401,7 +1466,7 @@ async function processMessengerBuffer(psid: string): Promise<void> {
             }),
         );
       } else {
-        const outgoingReply = hasDanglingLeadQuestionPromise(normalizedReply)
+        let outgoingReply = hasDanglingLeadQuestionPromise(normalizedReply)
           ? stripDanglingLeadQuestionPromise(normalizedReply) || normalizedReply
           : normalizedReply;
         if (outgoingReply !== normalizedReply) {
@@ -1416,6 +1481,84 @@ async function processMessengerBuffer(psid: string): Promise<void> {
               }),
           );
         }
+
+        // Core invariant: never confirm/register/promise callback unless a lead
+        // was actually persisted. This blocks LLM hallucinations for ANY phrasing.
+        const prematureCommitment =
+          !leadSubmitted && hasLeadCommitmentClaim(outgoingReply);
+        if (prematureCommitment) {
+          const recoveryIntent: LeadIntent =
+            lead.intent !== "unknown" ? lead.intent : "unknown";
+          const started = startLeadCapture(
+            recoveryIntent,
+            language,
+            customerName,
+          );
+          leadCaptures.set(sessionId, started.state);
+          leadContexts.set(sessionId, {
+            trigger_user_text: cleaned.slice(0, 1000),
+            trigger_reasons: [...lead.reasons, "premature_commitment_blocked"],
+            language,
+          });
+          const prompt = promptForStep(started.state);
+          const cleanedAnswer = stripLeadCommitmentClaims(
+            stripDanglingLeadQuestionPromise(outgoingReply),
+          );
+          const safeAnswer = hasLeadCommitmentClaim(cleanedAnswer)
+            ? ""
+            : cleanedAnswer;
+          const finalReply = safeAnswer
+            ? `${safeAnswer}\n\n${prompt.reply}`
+            : prompt.reply;
+
+          await appendMessage(
+            sessionId,
+            "assistant",
+            finalReply,
+            process.env.CHAT_MODEL || null,
+          );
+          if (prompt.quickReplies?.length) {
+            await sendQuickReplies(psid, finalReply, prompt.quickReplies).catch(
+              (e) =>
+                console.error(
+                  "[Lead] premature-commitment recovery send failed",
+                  {
+                    psid: maskPsid(psid),
+                    sessionId,
+                    ...errInfo(e),
+                  },
+                ),
+            );
+          } else {
+            await sendTextMessage(psid, finalReply).catch((e) =>
+              console.error(
+                "[Lead] premature-commitment recovery send failed",
+                {
+                  psid: maskPsid(psid),
+                  sessionId,
+                  ...errInfo(e),
+                },
+              ),
+            );
+          }
+
+          console.warn(
+            "[Lead] invariant_blocked_commitment " +
+              JSON.stringify({
+                ts: new Date().toISOString(),
+                psid: maskPsid(psid),
+                sessionId,
+                language,
+                intent: started.state.intent,
+                step: started.state.step,
+                leadIntent: lead.intent,
+                leadReasons: lead.reasons,
+                originalReplyPreview: normalizedReply.slice(0, 300),
+              }),
+          );
+          return;
+        }
+
         await appendMessage(
           sessionId,
           "assistant",
@@ -1632,6 +1775,24 @@ async function handleLeadCaptureTurn(
             }),
         );
       }
+      if (!opts?.leadSubmitted && hasLeadCommitmentClaim(safeReply)) {
+        const stripped = stripLeadCommitmentClaims(safeReply);
+        if (stripped) {
+          safeReply = stripped;
+        } else {
+          // Whole reply was a commitment claim with no useful content.
+          safeReply = promptForStep(state).reply;
+        }
+        console.warn(
+          "[Lead] commitment_stripped_passthrough " +
+            JSON.stringify({
+              ts: new Date().toISOString(),
+              psid: maskPsid(psid),
+              sessionId,
+              replacedWithPrompt: !stripped,
+            }),
+        );
+      }
       await appendMessage(
         sessionId,
         "assistant",
@@ -1722,6 +1883,7 @@ async function handleLeadCaptureTurn(
         }),
     );
 
+    let leadSaved = false;
     try {
       const dbSessionId = await getOrCreateSession(
         sessionId,
@@ -1766,12 +1928,17 @@ async function handleLeadCaptureTurn(
           is_moldova_phone: quality.is_moldova_phone ? 1 : 0,
           address: result.submission.location_address ?? null,
           affected_rooms_count: result.submission.affected_rooms_count ?? null,
-          preferred_install_date: result.submission.preferred_install_date ?? null,
-          preferred_install_weekday: result.submission.preferred_install_weekday ?? null,
-          preferred_install_time: result.submission.preferred_install_time ?? null,
-          preferred_install_notes: result.submission.preferred_install_notes ?? null,
+          preferred_install_date:
+            result.submission.preferred_install_date ?? null,
+          preferred_install_weekday:
+            result.submission.preferred_install_weekday ?? null,
+          preferred_install_time:
+            result.submission.preferred_install_time ?? null,
+          preferred_install_notes:
+            result.submission.preferred_install_notes ?? null,
           preferred_install_updated_at:
-            result.submission.preferred_install_date || result.submission.preferred_install_time
+            result.submission.preferred_install_date ||
+            result.submission.preferred_install_time
               ? new Date().toISOString()
               : null,
           trigger_user_text: ctx?.trigger_user_text ?? null,
@@ -1808,6 +1975,7 @@ async function handleLeadCaptureTurn(
           }),
       );
       markLeadSubmitted(sessionId);
+      leadSaved = true;
     } catch (e) {
       console.error("[Lead] db_save_failed", {
         psid: maskPsid(psid),
@@ -1817,22 +1985,56 @@ async function handleLeadCaptureTurn(
       });
     }
 
+    if (!leadSaved) {
+      const retryReply =
+        state.lang === "ru"
+          ? "Извините, произошла техническая ошибка, и я не смог сохранить заявку. Пожалуйста, отправьте номер телефона ещё раз одним сообщением — я сразу попробую снова."
+          : state.lang === "en"
+            ? "Sorry, there was a technical issue and I couldn't save your request. Please send your phone number again in one message and I'll try right away."
+            : "Ne cerem scuze, a apărut o eroare tehnică și nu am putut salva solicitarea. Vă rog să trimiteți încă o dată numărul de telefon într-un mesaj, iar eu încerc din nou imediat.";
+      await appendMessage(
+        sessionId,
+        "assistant",
+        retryReply,
+        process.env.CHAT_MODEL || null,
+      ).catch(() => {});
+      await sendTextMessage(psid, retryReply).catch((sendErr) =>
+        console.error("[Lead] save-failed retry reply failed", {
+          psid: maskPsid(psid),
+          sessionId,
+          ...errInfo(sendErr),
+        }),
+      );
+      console.warn(
+        "[Lead] confirmation_blocked_save_failed " +
+          JSON.stringify({
+            ts: new Date().toISOString(),
+            psid: maskPsid(psid),
+            sessionId,
+            intent: result.submission.intent,
+          }),
+      );
+      return true;
+    }
+
     clearLeadCapture(sessionId);
     leadContexts.delete(sessionId);
 
     // Keep schedule follow-up alive after lead submission (installation only).
     if (
       result.submission?.intent === "installation_request" &&
-      (result.scheduleFollowup === "clarify" || result.scheduleFollowup === "ask")
+      (result.scheduleFollowup === "clarify" ||
+        result.scheduleFollowup === "ask")
     ) {
       const prev = getPendingSchedule(sessionId);
       setPendingSchedule(sessionId, {
         sessionId,
         leadSubmissionId: null, // resolved by getLatestLeadSubmission on next turn
         lang: state.lang,
-        rawMessages: (state.scheduleRawMessages && state.scheduleRawMessages.length > 0)
-          ? state.scheduleRawMessages.slice(-8)
-          : (prev?.rawMessages || []),
+        rawMessages:
+          state.scheduleRawMessages && state.scheduleRawMessages.length > 0
+            ? state.scheduleRawMessages.slice(-8)
+            : prev?.rawMessages || [],
         lastResult: result.scheduleResult,
         updatedAt: Date.now(),
       });

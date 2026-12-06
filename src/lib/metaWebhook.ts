@@ -78,6 +78,60 @@ export function stripDanglingLeadQuestionPromise(text: string): string {
     .trim();
 }
 
+// Safety-net invariant: when no lead is persisted, the bot must never claim the
+// request is registered/accepted or promise a callback/contact as a done deal.
+// This is a guardrail (not the primary intent detector). It may catch extra cases;
+// false positives are safer than false confirmations.
+const B = "(?<![\\p{L}\\p{N}_])"; // unicode-safe word boundary start
+const E = "(?![\\p{L}\\p{N}_])"; // unicode-safe word boundary end
+const W = "[\\p{L}\\p{N}_]"; // unicode word char
+const LEAD_COMMITMENT_CLAIM_RE = new RegExp(
+  [
+    // RO: request registered/accepted/submitted
+    `${B}(?:cerer(?:ea|e)|solicitar(?:ea|e)|programar(?:ea|e))(?:[\\s\\S]{0,60}?)(?:a\\s+fost\\s+)?(?:înregistrat[ăa]?|inregistrat[ăa]?|trimis[ăa]?|acceptat[ăa]?|preluat[ăa]?)${E}`,
+    `${B}(?:v-?am\\s+înregistrat|v-?am\\s+inregistrat|am\\s+înregistrat|am\\s+inregistrat|am\\s+preluat|v-?am\\s+preluat|am\\s+primit)${E}`,
+    `${B}(?:înregistrăm|inregistram|o\\s+înregistrăm|o\\s+inregistram|vom\\s+înregistra|vom\\s+inregistra|preluăm|preluam)(?:[\\s\\S]{0,60}?)(?:cerer|solicit|consulta|program|datele)${E}`,
+    // RO: specialist/team will call/contact
+    `${B}(?:specialist(?:ul)?|consultant(?:ul)?|echipa|coleg(?:ul|a)|manager(?:ul)?)(?:[\\s\\S]{0,40}?)(?:v(?:ă|a)\\s+)?(?:va\\s+)?(?:suna|contacta|apela|reveni)${E}`,
+    `${B}(?:v(?:ă|a)\\s+)?(?:sunăm|sunam|contactăm|contactam|apelăm|apelam|revenim)(?:[\\s\\S]{0,60}?)(?:în\\s+curând|curand|astăzi|astazi|mâine|maine|luni|în\\s+\\d+|in\\s+\\d+|60\\s*min|program|la\\s+număr|la\\s+numar)${E}`,
+    `${B}(?:o\\s+să\\s+v(?:ă|a)\\s+sunăm|o\\s+sa\\s+va\\s+sunam)${E}`,
+    // RU: request accepted/registered/arranged
+    `${B}заявк${W}*(?:[\\s\\S]{0,60}?)(?:принят${W}*|оформлен${W}*|зарегистрирован${W}*|передан${W}*|создан${W}*)${E}`,
+    `${B}(?:принял[аи]?|оформил[аи]?|зарегистрировал[аи]?|передал[аи]?)(?:[\\s\\S]{0,40}?)заявк`,
+    `${B}(?:оформля(?:ем|ю)|регистрир(?:уем|ую)|принима(?:ем|ю)|переда(?:ём|ем|ю))(?:[\\s\\S]{0,60}?)(?:консультац|заявк|запрос)`,
+    // RU: specialist/team will call/contact
+    `${B}(?:специалист|консультант|менеджер|мастер|сотрудник)(?:[\\s\\S]{0,40}?)(?:вам\\s+)?(?:позвонит|свяжется|перезвонит|набер[её]т)${E}`,
+    `${B}(?:мы\\s+)?(?:вам\\s+)?(?:позвоним|перезвоним|свяжемся|набер[её]м)${E}`,
+    // EN: request registered/submitted + callback promise
+    `${B}request(?:[\\s\\S]{0,60}?)(?:registered|submitted|received|accepted|created)${E}`,
+    `${B}(?:we(?:'ve| have)?\\s+)?(?:registered|submitted|received|accepted)(?:[\\s\\S]{0,40}?)(?:your\\s+)?(?:request|consultation|booking)${E}`,
+    `${B}(?:specialist|consultant|team|manager)(?:[\\s\\S]{0,40}?)will(?:[\\s\\S]{0,30}?)(?:call|contact|reach\\s+out)${E}`,
+    `${B}we(?:[\\s\\S]{0,20}?)will(?:[\\s\\S]{0,20}?)(?:call|contact)\\s+you${E}`,
+  ].join("|"),
+  "iu",
+);
+
+export function hasLeadCommitmentClaim(text: string): boolean {
+  return LEAD_COMMITMENT_CLAIM_RE.test(text || "");
+}
+
+export function stripLeadCommitmentClaims(text: string): string {
+  const raw = (text || "").trim();
+  if (!raw) return raw;
+  if (!hasLeadCommitmentClaim(raw)) return raw;
+  const parts = raw
+    .split(/(?<=[.!?])\s+|\n+/)
+    .map((p) => p.trim())
+    .filter(Boolean);
+  const kept = parts.filter((p) => !LEAD_COMMITMENT_CLAIM_RE.test(p));
+  if (kept.length > 0) return kept.join(" ").trim();
+  return raw
+    .replace(LEAD_COMMITMENT_CLAIM_RE, "")
+    .replace(/\s{2,}/g, " ")
+    .replace(/\s+([,.!?])/g, "$1")
+    .trim();
+}
+
 export function normalizeContactLinks(text: string): string {
   // Messenger does not render Markdown; convert [label](url) to "label (url)" so the raw scheme stays tappable
   let out = text.replace(/\[([^\]]+)\]\(([^)]+)\)/g, "$1 ($2)");

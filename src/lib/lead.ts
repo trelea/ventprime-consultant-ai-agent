@@ -30,7 +30,7 @@ const RE = {
   explicitContact:
     /(?:contacte?|contactati|contactați|telefonul|numarul de telefon|numărul de telefon|emailul|adresa voastra|adresa voastră|site-?ul|pagina voastra|pagina voastră|cum va contactez|cum vă contactez|your phone|your number|your email|your website|phone number\??|контакт|телефон|номер телефона|ваш номер|ваш сайт|ваша почта|как связаться)/i,
   consultation:
-    /(?:consultatie|consultație|consultare|consiliere|\bsfat\b|vreau.*consult|programare|programeaza|programează|sunati-?ma|suna-?ma|sună-mă|sunați-mă|\bapel\b|\bcallback\b|call back|call me|book(?: a)? call|\bconsultation\b|\badvice\b|oferta|ofertă|cotatie|cotație|deviz|позвон|консультац|созвон|перезвоните|записаться|хочу совет|предложен)/i,
+    /(?:consultatie|consultație|consultare|consiliere|\bsfat\b|vreau.*consult|programare|programeaza|programează|sunati-?ma|suna-?ma|sună-mă|sunați-mă|\bapel\b|\bcallback\b|call back|call me|book(?: a)? call|\bconsultation\b|\badvice\b|oferta|ofertă|cotatie|cotație|deviz|позвон|консультац|созвон|перезвоните|записаться|записать|хочу совет|предложен|переговор|поговори|поговорить|связать|свяжите|мастер|специалист|менеджер)/i,
   installation:
     /(?:instalare|instalarea|\bmontaj\b|montare|instalez|instalati|instalați|monteaza|montează|cerere.*(?:instal|montaj)|oferta.*(?:instal|montaj)|vreau.*(?:instal|montaj|ventilatie|ventilație)|comanda|comandă|solicit(?:are)?|\binstallation\b|\binstall\b|\bquote\b|\boffer\b|установк|монтаж|заявк|хочу установить|нужна установка)/i,
   problem:
@@ -45,13 +45,13 @@ const RE = {
     /(?:contactati-?ma|contacteaza-?ma|contactează-mă|contactați-mă|vreau sa fiu contactat|vreau să fiu contactat|luati legatura|luați legătura|contact me|get in touch|reach me|свяжитесь со мной|свяжитесь|напишите мне)/i,
   // Short affirmative/continue replies (used only with conversation context).
   affirmative:
-    /^(?:da|dap|daa|daaa|ok|okay|okey|sigur|bine|desigur|perfect|super|hai|hai sa|hai să|hai sa continuam|hai să continuăm|continuam|continuăm|mergem|mergem mai departe|vreau|da vreau|da sigur|da hai|da hai sa continuam|da hai să continuăm|yes|yeah|yep|sure|go ahead|let'?s do it|let'?s continue|continue|да|ок|хорошо|конечно|давай|продолжим|хочу|ага)\b[!.,\s]*$/i,
+    /^(?:da|dap|daa|daaa|ok|okay|okey|okei|sigur|bine|desigur|perfect|super|hai|hai sa|hai să|hai sa continuam|hai să continuăm|continuam|continuăm|mergem|mergem mai departe|vreau|da vreau|da sigur|da hai|da hai sa continuam|da hai să continuăm|yes|yeah|yep|yup|sure|go ahead|let'?s do it|let'?s continue|continue|да|даа|ок|окей|хорошо|ладно|конечно|давай|давайте|продолжим|хочу|ага|угу|дам|можно|подходит|согласен|согласна|да хочу|хочу да)\b[!.,\s]*$/i,
   assistantOfferConsultation:
-    /(?:consultatie|consultație|consultare|programare|consultation|консультац|запис)/i,
+    /(?:consultatie|consultație|consultare|programare|consultation|консультац|запис|перезвон|созвон|связ)/i,
   assistantOfferInstallation:
     /(?:instalare|montaj|cerere.*instal|installation request|установк|монтаж|заявк)/i,
   assistantOfferNextStep:
-    /(?:mergem mai departe|continuam|continuăm|dori[țt]i|doriti|vrei|vreti|vreți|program|consulta|instal|next step|shall we|would you like|хотите|давайте|перейд)/i,
+    /(?:mergem mai departe|continuam|continuăm|dori[țt]i|doriti|vrei|vreti|vreți|program|consulta|instal|next step|shall we|would you like|хотите|давайте|перейд|оформ)/i,
 };
 
 function has(re: RegExp, text: string): boolean {
@@ -414,10 +414,10 @@ function fieldListMessage(l: "ro" | "ru" | "en", fields: LeadField[]): string {
         : "Sigur, putem face asta chiar aici. Scrieți-mi, vă rog:";
   const outro =
     l === "ru"
-      ? "Можете написать всё одним сообщением?"
+      ? "Можете написать всё в одном сообщении или по частям."
       : l === "en"
-        ? "Could you send everything in one message?"
-        : "Mi le puteți trimite într-un singur mesaj?";
+        ? "You can send everything in one message or in separate messages."
+        : "Le puteți trimite într-un singur mesaj sau pe rând.";
   const numbered = fields
     .map((f, i) => `${i + 1}. ${FIELD_LABELS[l][f]}`)
     .join("\n");
@@ -462,10 +462,10 @@ function missingReply(
   }
   const outro =
     l === "ru"
-      ? "Можете написать это одним сообщением?"
+      ? "Можете написать это одним сообщением или по частям."
       : l === "en"
-        ? "Could you send it in one message?"
-        : "Mi le puteți trimite într-un singur mesaj?";
+        ? "You can send it in one message or in separate messages."
+        : "Le puteți trimite într-un singur mesaj sau pe rând.";
   return `${parts.join("\n")}\n\n${outro}`;
 }
 
