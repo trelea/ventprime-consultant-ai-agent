@@ -41,6 +41,8 @@ import {
   isCancelLeadCapture,
   cancelLeadCapture,
   getScheduleContext,
+  isLateContactComplaint,
+  buildLateContactReply,
   type LeadIntent,
   type LeadCaptureState,
 } from "./lib/lead.js";
@@ -146,32 +148,61 @@ function clearLeadCapture(sessionId: string): void {
   leadCaptures.delete(sessionId);
 }
 
-const submittedLeadCache = new Map<string, { at: number; value: boolean }>();
-async function hasSubmittedLead(sessionKey: string): Promise<boolean> {
+type LeadSubmissionSnapshot = {
+  id: number;
+  created_at: string;
+};
+
+const submittedLeadCache = new Map<
+  string,
+  { at: number; value: LeadSubmissionSnapshot | null }
+>();
+
+async function getLatestLeadSubmission(
+  sessionKey: string,
+): Promise<LeadSubmissionSnapshot | null> {
   const cached = submittedLeadCache.get(sessionKey);
   if (cached && Date.now() - cached.at < 60_000) return cached.value;
   try {
     const row = await db
       .selectFrom("lead_submissions")
-      .select("id")
+      .select(["id", "created_at"])
       .where("session_key", "=", sessionKey)
       .orderBy("created_at", "desc")
       .limit(1)
       .executeTakeFirst();
-    const value = !!row;
+    const value = row
+      ? { id: Number(row.id), created_at: String(row.created_at) }
+      : null;
     submittedLeadCache.set(sessionKey, { at: Date.now(), value });
     return value;
   } catch (e) {
-    console.error("[Lead] hasSubmittedLead failed", {
+    console.error("[Lead] getLatestLeadSubmission failed", {
       sessionKey,
       ...errInfo(e),
     });
-    return cached?.value ?? false;
+    return cached?.value ?? null;
   }
 }
 
+async function hasSubmittedLead(sessionKey: string): Promise<boolean> {
+  return !!(await getLatestLeadSubmission(sessionKey));
+}
+
 function markLeadSubmitted(sessionKey: string): void {
-  submittedLeadCache.set(sessionKey, { at: Date.now(), value: true });
+  // Invalidate so next read gets the real DB row (created_at/id).
+  submittedLeadCache.delete(sessionKey);
+}
+
+function getLeadElapsedMinutes(createdAt: string | null | undefined): number | null {
+  if (!createdAt) return null;
+  const raw = String(createdAt).trim();
+  if (!raw) return null;
+  // SQLite CURRENT_TIMESTAMP: "YYYY-MM-DD HH:MM:SS" (UTC)
+  const iso = raw.includes("T") ? raw : raw.replace(" ", "T") + "Z";
+  const ts = Date.parse(iso.endsWith("Z") ? iso : iso + "Z");
+  if (Number.isNaN(ts)) return null;
+  return Math.max(0, Math.floor((Date.now() - ts) / 60000));
 }
 
 function looksLikeQuestion(text: string): boolean {
@@ -200,6 +231,8 @@ async function generateLeadAwareReply(params: {
   language: "ro" | "ru" | "en";
   customerName: string | null;
   leadSubmitted: boolean;
+  leadElapsedMinutes?: number | null;
+  leadCreatedAt?: string | null;
   extraFacts?: string;
 }): Promise<string> {
   const {
@@ -208,6 +241,8 @@ async function generateLeadAwareReply(params: {
     language,
     customerName,
     leadSubmitted,
+    leadElapsedMinutes,
+    leadCreatedAt,
     extraFacts,
   } = params;
   const thread = await loadThread(sessionId, 14);
@@ -311,15 +346,28 @@ async function generateLeadAwareReply(params: {
                 ? "Before working hours today (Mon-Sat 09:00-20:00)."
                 : "After working hours today. Next working day is tomorrow 09:00-20:00 (or Monday if weekend).";
         const timingHint = sched.inHours
-          ? "Say confidently we will call today, as soon as possible, within about 1 hour."
+          ? "Say confidently we will call today during working hours (09:00-20:00), as soon as a consultant is available. Usual response time is about 60 minutes, but it is NOT a strict deadline and small delays can happen when specialists are busy."
           : sched.isSunday || (sched.isSaturday && sched.hour >= 20)
-            ? "Say confidently we will call Monday starting at 09:00 (most likely in the morning), in request order."
+            ? "Say confidently we will call Monday starting at 09:00 (most likely in the morning), in request order, during working hours (09:00-20:00)."
             : sched.hour < 9
-              ? "Say confidently we will call today after 09:00, as soon as possible."
+              ? "Say confidently we will call today after 09:00, as soon as possible, during working hours (09:00-20:00)."
               : "Say confidently we will call tomorrow during working hours (09:00-20:00), as soon as possible.";
-        return `Lead request is already submitted/registered in this conversation. The customer is waiting for consultant contact.\nSchedule context (Europe/Chisinau): ${dayHint}\nTiming guidance: ${timingHint}\nRules: do NOT ask again for phone, name, address, room count, or any data already provided. If the customer asks about timing/status/when we call, answer confidently and concretely using the timing guidance above. NEVER say "we cannot say", "we don't know the exact day", or anything uncertain/negative. Confirm the request is registered and give the best expectation. Do NOT repeat this status unless the customer asks about timing/status. If the customer asks a different question, answer it directly and helpfully. Keep it natural, no repetition.`;
+        const elapsedHint =
+          typeof leadElapsedMinutes === "number"
+            ? `Lead was submitted about ${leadElapsedMinutes} minutes ago (created_at UTC: ${leadCreatedAt ?? "unknown"}).`
+            : "Lead submission time is unavailable.";
+        return `Lead request is already submitted/registered in this conversation. The customer is waiting for consultant contact.
+${elapsedHint}
+Schedule context (Europe/Chisinau): ${dayHint}
+Timing guidance: ${timingHint}
+Rules: do NOT ask again for phone, name, address, room count, or any data already provided. Do NOT re-register the same request. Do NOT assume there is a system error or that the customer's data is incorrect.
+If the customer says "60 minutes passed / nobody called / still waiting": apologize briefly for the wait, confirm the request is already registered, explain that ~60 minutes is the usual response time (not a strict deadline) and a small delay can happen when specialists are busy, then give the schedule-aware expectation above. Keep it calm and reassuring.
+If the customer asks about timing/status/when we call, answer confidently and concretely using the timing guidance above. NEVER say "we cannot say", "we don't know the exact day", or anything uncertain/negative.
+Do NOT repeat this status unless the customer asks about timing/status. If the customer asks a different question, answer it directly and helpfully, and stay available for other questions. Keep it natural, no repetition.`;
       })()
-    : `No lead form is currently blocking the conversation. If a lead capture is in progress, answer the user's question first; do not repeat data requests. If you still need one missing detail to proceed, end with exactly one clear question about that single detail.`;
+    : `No lead is registered/submitted in this session. No lead form is currently blocking the conversation. If a lead capture is in progress, answer the user's question first; do not repeat data requests.
+If the customer complains that nobody called / 60 minutes passed but no lead is registered in this session: do NOT claim a request is registered and do NOT say there was a system error. Calmly explain that we usually contact within about 60 minutes during working hours (09:00-20:00, Mon-Sat, Europe/Chisinau) but it is a usual response time (not a strict deadline) and delays can happen. Ask ONE clear question: whether they want to leave their contact details now in chat so we can register the request. Only start registration if they clearly confirm.
+If you still need one missing detail to proceed with an active capture, end with exactly one clear question about that single detail.`;
   const sessionFacts = `\n\n<session_facts>\n${baseFacts}${extraFacts ? `\n${extraFacts}` : ""}\n</session_facts>`;
   const systemContent = [
     {
@@ -403,12 +451,86 @@ async function processMessengerBuffer(psid: string): Promise<void> {
     // In-chat lead capture: one-shot data collection. The customer may send
     // ALL requested data in one message or across several; the debounce above
     // merges bursts so we extract + validate everything in a single pass.
-    const leadSubmitted = await hasSubmittedLead(sessionId);
+    const latestLead = await getLatestLeadSubmission(sessionId);
+    const leadSubmitted = !!latestLead;
+    const leadElapsedMinutes = getLeadElapsedMinutes(latestLead?.created_at);
+    const lateContactComplaint = isLateContactComplaint(cleaned);
     let activeCapture = getLeadCapture(sessionId);
     if (activeCapture && leadSubmitted) {
       clearLeadCapture(sessionId);
       activeCapture = null;
     }
+
+    // Status complaint: "nobody called / 60 minutes passed". Never re-register,
+    // never ask for data again, never assume a system/data error.
+    if (lateContactComplaint && leadSubmitted) {
+      const language = await detectLanguageSmart(cleaned);
+      const reply = buildLateContactReply({
+        lang: language,
+        leadSubmitted: true,
+        elapsedMinutes: leadElapsedMinutes,
+      });
+      console.log(
+        "[Lead] late_contact_complaint_handled " +
+          JSON.stringify({
+            ts: new Date().toISOString(),
+            psid: maskPsid(psid),
+            sessionId,
+            language,
+            elapsedMinutes: leadElapsedMinutes,
+            createdAt: latestLead?.created_at ?? null,
+          }),
+      );
+      await appendMessage(sessionId, "user", cleaned, null).catch(() => {});
+      await appendMessage(
+        sessionId,
+        "assistant",
+        reply,
+        process.env.CHAT_MODEL || null,
+      ).catch(() => {});
+      await sendTextMessage(psid, reply).catch((e) =>
+        console.error("[Lead] late-contact reply failed", {
+          psid: maskPsid(psid),
+          sessionId,
+          ...errInfo(e),
+        }),
+      );
+      return;
+    }
+
+    if (lateContactComplaint && !leadSubmitted && !activeCapture) {
+      const language = await detectLanguageSmart(cleaned);
+      const reply = buildLateContactReply({
+        lang: language,
+        leadSubmitted: false,
+        elapsedMinutes: null,
+      });
+      console.log(
+        "[Lead] late_contact_complaint_no_lead " +
+          JSON.stringify({
+            ts: new Date().toISOString(),
+            psid: maskPsid(psid),
+            sessionId,
+            language,
+          }),
+      );
+      await appendMessage(sessionId, "user", cleaned, null).catch(() => {});
+      await appendMessage(
+        sessionId,
+        "assistant",
+        reply,
+        process.env.CHAT_MODEL || null,
+      ).catch(() => {});
+      await sendTextMessage(psid, reply).catch((e) =>
+        console.error("[Lead] late-contact no-lead reply failed", {
+          psid: maskPsid(psid),
+          sessionId,
+          ...errInfo(e),
+        }),
+      );
+      return;
+    }
+
     if (activeCapture) {
       const handled = await handleLeadCaptureTurn(
         psid,
@@ -866,7 +988,7 @@ async function processMessengerBuffer(psid: string): Promise<void> {
 
       let existingCapture = getLeadCapture(sessionId);
       let shouldStartCapture =
-        lead.isLead && !existingCapture && !leadSubmitted;
+        lead.isLead && !existingCapture && !leadSubmitted && !lateContactComplaint;
       let decisionLeadStart: { intent: LeadIntent; reason: string } | null =
         null;
 
@@ -874,6 +996,7 @@ async function processMessengerBuffer(psid: string): Promise<void> {
         !shouldStartCapture &&
         !existingCapture &&
         !leadSubmitted &&
+        !lateContactComplaint &&
         hasDanglingLeadQuestionPromise(normalizedReply);
 
       // Semantic fallback (Decisions API): only when deterministic detection missed,
@@ -883,7 +1006,8 @@ async function processMessengerBuffer(psid: string): Promise<void> {
         !shouldStartCapture &&
         !existingCapture &&
         !leadSubmitted &&
-        !hasDanglingPromise
+        !hasDanglingPromise &&
+        !lateContactComplaint
       ) {
         const maybeHandoffCta =
           /(?:свяж(?:емся|итесь|усь)|перезвон|консультант\s+может|contact(?:ați|ati)?-?ne|v(?:ă|a)\s+contact(?:ă|a)m|te\s+contact(?:ă|a)m|ne\s+pute(?:ț|t)i\s+contacta|programare|consulta(?:ț|t)ie|instal(?:are|ație)|cerere|call you|reach out|get in touch|installation request|consultation)/i.test(
@@ -1288,6 +1412,8 @@ async function handleLeadCaptureTurn(
         language: state.lang,
         customerName,
         leadSubmitted: !!opts?.leadSubmitted,
+        leadElapsedMinutes: null,
+        leadCreatedAt: null,
         extraFacts,
       });
       if (hasDanglingLeadQuestionPromise(safeReply)) {
@@ -1486,6 +1612,8 @@ async function handleLeadCaptureTurn(
           language: state.lang,
           customerName,
           leadSubmitted: true,
+          leadElapsedMinutes: 0,
+          leadCreatedAt: new Date().toISOString(),
           extraFacts: [
             "The installation/consultation request details were just received and saved in this turn.",
             "Your confirmation that the data was received is already included; do not repeat it.",

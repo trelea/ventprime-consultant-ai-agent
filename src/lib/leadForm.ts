@@ -108,7 +108,7 @@ const COPY = {
     invalidRooms: "Introduceți un număr valid de camere (minim 1).",
     successTitle: "Mulțumim!",
     successBody:
-      "Am primit datele dvs. Programul consultanților: luni–sâmbătă, 09:00–20:00 (duminica nu lucrăm). Vă contactăm în decurs de 60 de minute; dacă ați trimis solicitarea în afara programului, vă contactăm în următorul interval de lucru.",
+      "Am primit datele dvs. Programul consultanților: luni–sâmbătă, 09:00–20:00 (duminica nu lucrăm). De obicei vă contactăm în aproximativ 60 de minute (timp orientativ, pot exista mici întârzieri); dacă ați trimis solicitarea în afara programului, vă contactăm în următorul interval de lucru.",
     expiredTitle: "Link invalid sau expirat",
     expiredBody: "Vă rugăm să cereți un link nou în chat.",
   },
@@ -128,7 +128,7 @@ const COPY = {
     invalidRooms: "Введите корректное количество комнат (минимум 1).",
     successTitle: "Спасибо!",
     successBody:
-      "Мы получили ваши данные. График консультантов: понедельник–суббота, 09:00–20:00 (воскресенье — выходной). Свяжемся в течение 60 минут; если заявка вне графика — в ближайший рабочий интервал.",
+      "Мы получили ваши данные. График консультантов: понедельник–суббота, 09:00–20:00 (воскресенье — выходной). Обычно мы связываемся примерно в течение 60 минут (это ориентировочное время, возможна небольшая задержка); если заявка вне графика — в ближайший рабочий интервал.",
     expiredTitle: "Ссылка недействительна или истекла",
     expiredBody: "Пожалуйста, запросите новую ссылку в чате.",
   },
@@ -148,7 +148,7 @@ const COPY = {
     invalidRooms: "Please enter a valid number of rooms (minimum 1).",
     successTitle: "Thank you!",
     successBody:
-      "We received your details. Consultants’ working hours: Monday–Saturday, 09:00–20:00 (closed on Sunday). We’ll contact you within 60 minutes; if submitted outside hours, we’ll contact you in the next working interval.",
+      "We received your details. Consultants’ working hours: Monday–Saturday, 09:00–20:00 (closed on Sunday). We usually contact you within about 60 minutes (a normal response time; small delays can happen); if submitted outside hours, we’ll contact you in the next working interval.",
     expiredTitle: "Invalid or expired link",
     expiredBody: "Please request a new link in the chat.",
   },
@@ -273,7 +273,7 @@ function successBodyFor(lang: "ro" | "ru" | "en"): string {
   const s = getScheduleContext();
   if (lang === "ru") {
     if (s.inHours)
-      return "Мы получили ваши данные. Передали команде — в течение 60 минут вам перезвонят для подтверждения.";
+      return "Мы получили ваши данные. Передали команде — обычно в течение примерно 60 минут вам перезвонят для подтверждения (это ориентировочное время, возможна небольшая задержка).";
     if (s.isSunday)
       return "Мы получили ваши данные. Передали команде — в понедельник вам перезвонят для подтверждения.";
     if (s.isSaturday && s.hour >= 20)
@@ -284,7 +284,7 @@ function successBodyFor(lang: "ro" | "ru" | "en"): string {
   }
   if (lang === "en") {
     if (s.inHours)
-      return "We received your details. We’ve passed them to the team, and we’ll call you within 60 minutes to confirm.";
+      return "We received your details. We’ve passed them to the team, and we’ll usually call you within about 60 minutes to confirm (that’s a normal response time; a small delay is possible).";
     if (s.isSunday)
       return "We received your details. We’ve passed them to the team, and we’ll call you on Monday to confirm.";
     if (s.isSaturday && s.hour >= 20)
@@ -294,7 +294,7 @@ function successBodyFor(lang: "ro" | "ru" | "en"): string {
     return "We received your details. We’ve passed them to the team, and we’ll call you later today as soon as a consultant is available.";
   }
   if (s.inHours)
-    return "Am primit datele dvs. Le-am transmis echipei și vă sunăm în decurs de 60 de minute pentru confirmare.";
+    return "Am primit datele dvs. Le-am transmis echipei și, de obicei, vă sunăm în aproximativ 60 de minute pentru confirmare (este un timp orientativ, pot apărea mici întârzieri).";
   if (s.isSunday)
     return "Am primit datele dvs. Le-am transmis echipei, iar luni vă sunăm pentru confirmare.";
   if (s.isSaturday && s.hour >= 20)

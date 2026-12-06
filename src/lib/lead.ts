@@ -195,6 +195,105 @@ export function isCancelLeadCapture(text: string): boolean {
   );
 }
 
+export function isLateContactComplaint(text: string): boolean {
+  const t = (text || "").trim().toLowerCase();
+  if (!t) return false;
+
+  const mentionsNoContact =
+    /(?:nu\s+m[- ]?a\s+sunat|nu\s+m-a\s+contactat|nimeni\s+nu\s+(?:m[- ]?a\s+sunat|a\s+sunat|m[- ]?a\s+contactat|a\s+contactat)|n-?a\s+sunat\s+nimeni|nu\s+am\s+primit\s+(?:un\s+)?apel|nu\s+am\s+fost\s+contactat|никто\s+не\s+(?:позвонил|звонил|связался)|не\s+позвонили|мне\s+не\s+позвонили|не\s+перезвонили|я\s+не\s+дождал(?:ся|ась)|no\s+one\s+called|nobody\s+called|didn'?t\s+call\s+me|haven'?t\s+(?:been\s+called|received\s+a\s+call)|not\s+contacted)/i.test(
+      t,
+    );
+  const mentionsWaitOrDelay =
+    /(?:60\s*(?:de\s*)?(?:min(?:ute)?|минут|minutes?)|(?:a|au)\s+trecut\s+\d+\s*(?:de\s*)?min|прошл(?:о|и)\s+\d+\s*минут|passed\s+\d+\s*minutes?|more\s+than\s+(?:an\s+hour|1\s*hour|60\s*minutes?)|over\s+an\s+hour|tot\s+aștept|inca\s+astept|încă\s+aștept|все\s+еще\s+жду|всё\s+ещё\s+жду|до\s+сих\s+пор\s+не|still\s+waiting)/i.test(
+      t,
+    );
+  const explicitTimingQuestion =
+    /(?:c[aâ]t\s+mai\s+a[șs]tept|cand\s+ma\s+sun|când\s+mă\s+sun|когда\s+позвон|сколько\s+ещ[её]\s+ждать|when\s+will\s+you\s+call|when\s+will\s+someone\s+call)/i.test(
+      t,
+    );
+
+  // "Nobody called" is enough. "60 min/passed/waiting" is enough when it's a status complaint.
+  return mentionsNoContact || (mentionsWaitOrDelay && (explicitTimingQuestion || mentionsNoContact || /(?:sunat|apel|call|звон|contact)/i.test(t))) || (mentionsWaitOrDelay && /\?/.test(t));
+}
+
+export function buildLateContactReply(input: {
+  lang: string;
+  leadSubmitted: boolean;
+  elapsedMinutes?: number | null;
+}): string {
+  const l = normLang(input.lang);
+  const sched = getScheduleContext();
+  const elapsed = typeof input.elapsedMinutes === "number" && Number.isFinite(input.elapsedMinutes)
+    ? Math.max(0, Math.floor(input.elapsedMinutes))
+    : null;
+  const passed60 = elapsed != null ? elapsed >= 60 : true;
+
+  const when = (() => {
+    if (l === "ru") {
+      if (sched.isSunday || (sched.isSaturday && sched.hour >= 20)) {
+        return "Свяжемся с вами в понедельник, начиная с 09:00, в рабочее время (09:00–20:00).";
+      }
+      if (sched.inHours) {
+        return "Свяжемся с вами сегодня в рабочее время (09:00–20:00), как только консультант освободится.";
+      }
+      if (sched.hour < 9) {
+        return "Свяжемся с вами сегодня после 09:00, в рабочее время (09:00–20:00).";
+      }
+      return "Свяжемся с вами завтра в рабочее время (09:00–20:00).";
+    }
+    if (l === "en") {
+      if (sched.isSunday || (sched.isSaturday && sched.hour >= 20)) {
+        return "We’ll contact you on Monday starting at 09:00, during our working hours (09:00–20:00).";
+      }
+      if (sched.inHours) {
+        return "We’ll contact you today during our working hours (09:00–20:00), as soon as a consultant is available.";
+      }
+      if (sched.hour < 9) {
+        return "We’ll contact you today after 09:00, during our working hours (09:00–20:00).";
+      }
+      return "We’ll contact you tomorrow during our working hours (09:00–20:00).";
+    }
+    if (sched.isSunday || (sched.isSaturday && sched.hour >= 20)) {
+      return "Vă contactăm luni, începând cu ora 09:00, în programul nostru de lucru (09:00–20:00).";
+    }
+    if (sched.inHours) {
+      return "Vă contactăm astăzi, în programul nostru de lucru (09:00–20:00), de îndată ce un consultant este disponibil.";
+    }
+    if (sched.hour < 9) {
+      return "Vă contactăm astăzi, după ora 09:00, în programul nostru de lucru (09:00–20:00).";
+    }
+    return "Vă contactăm mâine, în programul nostru de lucru (09:00–20:00).";
+  })();
+
+  if (!input.leadSubmitted) {
+    if (l === "ru") {
+      return `Понимаю вас. Обычно мы связываемся примерно в течение 60 минут — это ориентировочное время, иногда возможна небольшая задержка, если консультант занят. Если вы уже оставляли заявку, переживать не нужно: команда обязательно свяжется с вами в рабочее время (09:00–20:00). Если заявку ещё не оставляли, могу принять данные прямо здесь в чате. Хотите оставить заявку сейчас?`;
+    }
+    if (l === "en") {
+      return `I understand. We usually get in touch within about 60 minutes — that’s a normal response time, not a strict deadline, and small delays can happen when a consultant is busy. If you’ve already left a request, no worries: our team will definitely contact you during working hours (09:00–20:00). If you haven’t left your details yet, I can take them right here in chat. Would you like to leave a request now?`;
+    }
+    return `Vă înțeleg. De obicei, revenim cu un apel în aproximativ 60 de minute — este un timp obișnuit de răspuns, nu un termen-limită strict, iar uneori pot apărea mici întârzieri dacă specialistul este ocupat. Dacă ați lăsat deja o solicitare, nu trebuie să vă faceți griji: echipa noastră vă va contacta în programul de lucru (09:00–20:00). Dacă nu ați lăsat încă datele, le putem prelua chiar aici în chat. Doriți să lăsați o solicitare acum?`;
+  }
+
+  const earlyHint = elapsed != null && elapsed < 60;
+  if (l === "ru") {
+    const timing = earlyHint
+      ? `С момента заявки прошло около ${elapsed} мин., поэтому мы ещё в обычном интервале ответа.`
+      : "Извините за ожидание.";
+    return `${timing} Ваша заявка уже зарегистрирована, повторно отправлять её не нужно. Обычно мы связываемся примерно в течение 60 минут — это ориентировочное время, а не строгий срок: иногда консультант может быть занят. ${when} Если у вас есть другие вопросы, я на связи и готов помочь.`;
+  }
+  if (l === "en") {
+    const timing = earlyHint
+      ? `It’s been about ${elapsed} minutes since your request, so we’re still within the usual response window.`
+      : "Sorry for the wait.";
+    return `${timing} Your request is already registered — there’s no need to submit it again. We usually contact customers within about 60 minutes; that’s a normal response time, not a strict deadline, and small delays can happen when a consultant is busy. ${when} If you have any other questions, I’m here to help.`;
+  }
+  const timing = earlyHint
+    ? `Au trecut aproximativ ${elapsed} minute de la solicitare, deci suntem încă în intervalul obișnuit de răspuns.`
+    : "Ne cerem scuze pentru întârziere.";
+  return `${timing} Solicitarea dumneavoastră este deja înregistrată — nu este nevoie să o trimiteți din nou. De obicei, specialiștii noștri contactează clienții în aproximativ 60 de minute, însă acesta este un timp obișnuit de răspuns, nu un termen-limită strict; uneori pot apărea mici întârzieri dacă specialistul este ocupat. ${when} Dacă aveți și alte întrebări, rămân la dispoziție.`;
+}
+
 export function startLeadCapture(
   intent: LeadIntent,
   lang: string,
@@ -602,7 +701,7 @@ function complete(state: LeadCaptureState): LeadCaptureResult {
   if (l === "ru") {
     if (sched.inHours) {
       reply =
-        "Спасибо! Данные получили. Передали команде — в течение 60 минут вам перезвонят для подтверждения.";
+        "Спасибо! Данные получили. Передали команде — обычно в течение примерно 60 минут вам перезвонят для подтверждения (это ориентировочное время, иногда возможна небольшая задержка).";
     } else if (sched.isSunday) {
       reply =
         "Спасибо! Данные получили. Передали команде — в понедельник вам перезвонят для подтверждения.";
@@ -619,7 +718,7 @@ function complete(state: LeadCaptureState): LeadCaptureResult {
   } else if (l === "en") {
     if (sched.inHours) {
       reply =
-        "Thank you! We got your details. We’ve passed them to the team, and we’ll give you a call within 60 minutes to confirm.";
+        "Thank you! We got your details. We’ve passed them to the team, and we’ll usually call you within about 60 minutes to confirm (that’s a normal response time, so a small delay is possible).";
     } else if (sched.isSunday) {
       reply =
         "Thank you! We got your details. We’ve passed them to the team, and we’ll give you a call on Monday to confirm.";
@@ -636,7 +735,7 @@ function complete(state: LeadCaptureState): LeadCaptureResult {
   } else {
     if (sched.inHours) {
       reply =
-        "Mulțumim! Am primit datele. Le-am transmis echipei și vă sunăm în decurs de 60 de minute pentru confirmare.";
+        "Mulțumim! Am primit datele. Le-am transmis echipei și, de obicei, vă sunăm în aproximativ 60 de minute pentru confirmare (este un timp orientativ, pot apărea mici întârzieri).";
     } else if (sched.isSunday) {
       reply =
         "Mulțumim! Am primit datele. Le-am transmis echipei, iar luni vă sunăm pentru confirmare.";

@@ -45,6 +45,7 @@ export async function decideLeadIntentFallback(
         "Decide only whether to start in-chat lead capture NOW.",
         "Start capture when the user clearly asks to be contacted/called, asks for consultation/booking/offer/installation request, or clearly confirms moving forward.",
         "Do NOT start capture for general questions, objections, comparisons, or when user is just asking for info (even if assistant offered contact).",
+        "Do NOT start capture for a status complaint like 'nobody called me', '60 minutes passed', 'I'm still waiting' — that is not a new registration request. Only start capture if the user explicitly asks to submit/register their details now.",
         "If assistant promised that questions will appear later but no concrete question was asked, prefer starting capture with intent=unknown so system asks a real next-step question.",
         "If unclear, do not start capture.",
       ],
