@@ -1,5 +1,7 @@
 const CHAT_URL = "https://openrouter.ai/api/v1/chat/completions";
-const MODEL = process.env.CHAT_MODEL || "openai/gpt-4o-mini";
+function getModel(): string {
+  return process.env.CHAT_MODEL || "openai/gpt-4o-mini";
+}
 const CHAT_TIMEOUT_MS = Number(process.env.CHAT_TIMEOUT_MS) || 45_000;
 
 export interface ContentBlock {
@@ -27,7 +29,7 @@ async function requestCompletion(messages: ChatMessage[]): Promise<string> {
         "Content-Type": "application/json",
       },
       body: JSON.stringify({
-        model: MODEL,
+        model: getModel(),
         messages,
         temperature: 0.3,
         top_p: 0.9,

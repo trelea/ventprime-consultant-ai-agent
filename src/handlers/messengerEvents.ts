@@ -25,7 +25,9 @@ import {
 } from "../state/messengerState.js";
 import { processMessengerBuffer } from "./messengerBuffer.js";
 
-const PAGE_ID = process.env.META_PAGE_ID || "";
+function getPageId(): string {
+  return process.env.META_PAGE_ID || "";
+}
 export async function handleMessengerEvent(ev: MessengerEvent): Promise<void> {
   const psid = ev.sender?.id;
   const mid = ev.message?.mid;
@@ -41,7 +43,7 @@ export async function handleMessengerEvent(ev: MessengerEvent): Promise<void> {
       console.log("[Messenger] skip echo event", meta);
       return;
     }
-    if (ev.sender?.id && ev.sender.id === PAGE_ID) {
+    if (ev.sender?.id && ev.sender.id === getPageId()) {
       console.log("[Messenger] skip page-self event", meta);
       return;
     }

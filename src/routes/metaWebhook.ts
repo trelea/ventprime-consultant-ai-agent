@@ -8,16 +8,16 @@ import {
   extractPageCommentEvents,
   handlePageCommentEvent,
   hasLocalTestCommenter,
+  isIncomingCommentOnOurPost,
 } from "../lib/metaPageComments.js";
 import { handleMessengerEvent } from "../handlers/messengerEvents.js";
 import { maskPsid } from "../lib/messengerSend.js";
 import { errInfo } from "../lib/utils.js";
 
 export function registerMetaRoutes(app: Hono): void {
-  const VERIFY_TOKEN = process.env.META_WEBHOOK_VERIFY_TOKEN || "";
-
   // Meta webhook verification (GET)
   app.get("/webhook/meta", (c) => {
+    const VERIFY_TOKEN = process.env.META_WEBHOOK_VERIFY_TOKEN || "";
     const mode = c.req.query("hub.mode");
     const token = c.req.query("hub.verify_token");
     const challenge = c.req.query("hub.challenge");
@@ -129,7 +129,9 @@ export function registerMetaRoutes(app: Hono): void {
     );
     const events = extractEvents(payload);
     for (const ev of events) logEvent(ev);
-    const commentEvents = extractPageCommentEvents(payload);
+    const commentEvents = extractPageCommentEvents(payload).filter((ev) =>
+      isIncomingCommentOnOurPost(ev),
+    );
     // Process replies asynchronously so Meta gets a fast 200 OK
     const processPromise = (async () => {
       for (const ev of events) {
@@ -269,7 +271,9 @@ export function registerMetaRoutes(app: Hono): void {
     );
     const events = extractEvents(payload);
     for (const ev of events) logEvent(ev);
-    const commentEvents = extractPageCommentEvents(payload);
+    const commentEvents = extractPageCommentEvents(payload).filter((ev) =>
+      isIncomingCommentOnOurPost(ev),
+    );
     const processPromise = (async () => {
       for (const ev of events) {
         try {

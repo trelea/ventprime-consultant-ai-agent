@@ -124,11 +124,27 @@ export function hasLocalTesterInComments(
   return hasLocalTestCommenter(payload, userId);
 }
 
+export function isIncomingCommentOnOurPost(
+  event: PageCommentEvent,
+  pageId: string = process.env.META_PAGE_ID || "",
+): boolean {
+  if (pageId && event.pageId && event.pageId !== pageId) return false;
+  if (pageId && (!event.postId || !event.postId.startsWith(`${pageId}_`)))
+    return false;
+  // Ignore our own Page's comments/replies (only incoming from others).
+  if (pageId && event.from?.id && String(event.from.id) === String(pageId))
+    return false;
+  // Only newly added comments, not edits/deletes.
+  if (event.verb && event.verb !== "add") return false;
+  return true;
+}
+
 export async function handlePageCommentEvent(
   event: PageCommentEvent,
 ): Promise<void> {
+  // Log only the incoming comment payload; no further processing.
   console.log(
-    "[Meta][PageComment] received\n" + JSON.stringify(event, null, 2),
+    "[Meta][PageComment] incoming\n" + JSON.stringify(event.raw, null, 2),
   );
 }
 

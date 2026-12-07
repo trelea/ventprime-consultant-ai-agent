@@ -1,10 +1,15 @@
 import { errInfo } from "./utils.js";
 
-const TOKEN =
-  process.env.META_PAGE_ACCESS_TOKEN ||
-  process.env.VENTPRIME_SYSTEM_USER_TOKEN ||
-  "";
-const VERSION = process.env.META_GRAPH_API_VERSION || "v27.0";
+function getPageToken(): string {
+  return (
+    process.env.META_PAGE_ACCESS_TOKEN ||
+    process.env.VENTPRIME_SYSTEM_USER_TOKEN ||
+    ""
+  );
+}
+function getGraphVersion(): string {
+  return process.env.META_GRAPH_API_VERSION || "v27.0";
+}
 
 const userNameCache = new Map<string, string>();
 
@@ -18,14 +23,14 @@ export async function getMessengerUserName(
   psid: string,
 ): Promise<string | null> {
   if (userNameCache.has(psid)) return userNameCache.get(psid)!;
-  if (!TOKEN) {
+  if (!getPageToken()) {
     console.warn("[Messenger] getMessengerUserName skipped: missing token", {
       psid: maskPsid(psid),
     });
     return null;
   }
   try {
-    const url = `https://graph.facebook.com/${VERSION}/${psid}?fields=name&access_token=${encodeURIComponent(TOKEN)}`;
+    const url = `https://graph.facebook.com/${getGraphVersion()}/${psid}?fields=name&access_token=${encodeURIComponent(getPageToken())}`;
     const res = await fetch(url);
     if (!res.ok) {
       const body = await res.text().catch(() => "");
@@ -62,7 +67,7 @@ async function sendAction(
   psid: string,
   action: "mark_seen" | "typing_on" | "typing_off",
 ): Promise<void> {
-  if (!TOKEN) {
+  if (!getPageToken()) {
     console.warn("[Messenger] sendAction skipped: missing token", {
       psid: maskPsid(psid),
       action,
@@ -71,12 +76,12 @@ async function sendAction(
   }
   try {
     const res = await fetch(
-      `https://graph.facebook.com/${VERSION}/me/messages`,
+      `https://graph.facebook.com/${getGraphVersion()}/me/messages`,
       {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
-          Authorization: `Bearer ${TOKEN}`,
+          Authorization: `Bearer ${getPageToken()}`,
         },
         body: JSON.stringify({
           recipient: { id: psid },
@@ -120,7 +125,7 @@ export async function sendTextMessage(
   psid: string,
   text: string,
 ): Promise<void> {
-  if (!TOKEN)
+  if (!getPageToken())
     throw new Error(
       "META_PAGE_ACCESS_TOKEN (or VENTPRIME_SYSTEM_USER_TOKEN) is not set",
     );
@@ -128,11 +133,11 @@ export async function sendTextMessage(
     psid: maskPsid(psid),
     textLen: text.length,
   });
-  const res = await fetch(`https://graph.facebook.com/${VERSION}/me/messages`, {
+  const res = await fetch(`https://graph.facebook.com/${getGraphVersion()}/me/messages`, {
     method: "POST",
     headers: {
       "Content-Type": "application/json",
-      Authorization: `Bearer ${TOKEN}`,
+      Authorization: `Bearer ${getPageToken()}`,
     },
     body: JSON.stringify({
       recipient: { id: psid },
@@ -170,7 +175,7 @@ export async function sendButtonMessage(
   text: string,
   buttons: Button[],
 ): Promise<void> {
-  if (!TOKEN)
+  if (!getPageToken())
     throw new Error(
       "META_PAGE_ACCESS_TOKEN (or VENTPRIME_SYSTEM_USER_TOKEN) is not set",
     );
@@ -184,11 +189,11 @@ export async function sendButtonMessage(
     textLen: text.length,
     buttons: btns.map((b) => ({ type: b.type, title: b.title })),
   });
-  const res = await fetch(`https://graph.facebook.com/${VERSION}/me/messages`, {
+  const res = await fetch(`https://graph.facebook.com/${getGraphVersion()}/me/messages`, {
     method: "POST",
     headers: {
       "Content-Type": "application/json",
-      Authorization: `Bearer ${TOKEN}`,
+      Authorization: `Bearer ${getPageToken()}`,
     },
     body: JSON.stringify({
       recipient: { id: psid },
@@ -227,7 +232,7 @@ export async function sendMediaAttachment(
   type: "image" | "video",
   url: string,
 ): Promise<void> {
-  if (!TOKEN)
+  if (!getPageToken())
     throw new Error(
       "META_PAGE_ACCESS_TOKEN (or VENTPRIME_SYSTEM_USER_TOKEN) is not set",
     );
@@ -236,11 +241,11 @@ export async function sendMediaAttachment(
     type,
     url,
   });
-  const res = await fetch(`https://graph.facebook.com/${VERSION}/me/messages`, {
+  const res = await fetch(`https://graph.facebook.com/${getGraphVersion()}/me/messages`, {
     method: "POST",
     headers: {
       "Content-Type": "application/json",
-      Authorization: `Bearer ${TOKEN}`,
+      Authorization: `Bearer ${getPageToken()}`,
     },
     body: JSON.stringify({
       recipient: { id: psid },
@@ -289,7 +294,7 @@ export async function sendQuickReplies(
   text: string,
   quickReplies: QuickReply[],
 ): Promise<void> {
-  if (!TOKEN)
+  if (!getPageToken())
     throw new Error(
       "META_PAGE_ACCESS_TOKEN (or VENTPRIME_SYSTEM_USER_TOKEN) is not set",
     );
@@ -301,11 +306,11 @@ export async function sendQuickReplies(
       title: q.title,
     })),
   });
-  const res = await fetch(`https://graph.facebook.com/${VERSION}/me/messages`, {
+  const res = await fetch(`https://graph.facebook.com/${getGraphVersion()}/me/messages`, {
     method: "POST",
     headers: {
       "Content-Type": "application/json",
-      Authorization: `Bearer ${TOKEN}`,
+      Authorization: `Bearer ${getPageToken()}`,
     },
     body: JSON.stringify({
       recipient: { id: psid },

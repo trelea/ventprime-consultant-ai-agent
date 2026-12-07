@@ -1,11 +1,13 @@
 import crypto from "node:crypto";
 
-const APP_SECRET = process.env.META_APP_SECRET || "";
+function getAppSecret(): string {
+  return process.env.META_APP_SECRET || "";
+}
 
 export function verifySignature(
   rawBody: string,
   header: string | undefined,
-  secret: string = APP_SECRET,
+  secret: string = getAppSecret(),
 ): boolean {
   if (!secret) return true; // allow dev without secret, but warn
   if (!header || !header.startsWith("sha256=")) return false;

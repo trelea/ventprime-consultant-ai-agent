@@ -4,11 +4,18 @@ import type {
   DecisionsResponse,
 } from "./types.js";
 
-const DECISIONS_URL =
-  process.env.OPENROUTER_DECISIONS_URL ||
-  "https://openrouter.ai/api/alpha/decisions";
-const DEFAULT_MODEL = process.env.DECISIONS_MODEL || "typesafe/jev-1.14";
-const DECISIONS_TIMEOUT_MS = Number(process.env.DECISIONS_TIMEOUT_MS) || 30_000;
+function getDecisionsUrl(): string {
+  return (
+    process.env.OPENROUTER_DECISIONS_URL ||
+    "https://openrouter.ai/api/alpha/decisions"
+  );
+}
+function getDefaultModel(): string {
+  return process.env.DECISIONS_MODEL || "typesafe/jev-1.14";
+}
+function getDecisionsTimeoutMs(): number {
+  return Number(process.env.DECISIONS_TIMEOUT_MS) || 30_000;
+}
 
 export interface SubmitDecisionsOptions {
   apiKey?: string;
@@ -21,7 +28,7 @@ export interface SubmitDecisionsOptions {
 }
 
 export function getDefaultDecisionsModel(): string {
-  return DEFAULT_MODEL;
+  return getDefaultModel();
 }
 
 function formatError(status: number, bodyText: string): string {
@@ -44,7 +51,7 @@ async function requestOnce(
   if (!apiKey) throw new Error("OPENROUTER_API_KEY is not set");
 
   const controller = new AbortController();
-  const timeoutMs = opts.timeoutMs ?? DECISIONS_TIMEOUT_MS;
+  const timeoutMs = opts.timeoutMs ?? getDecisionsTimeoutMs();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
     const headers: Record<string, string> = {
@@ -56,10 +63,10 @@ async function requestOnce(
 
     const body: DecisionsRequest = {
       ...req,
-      model: opts.model || req.model || DEFAULT_MODEL,
+      model: opts.model || req.model || getDefaultModel(),
     };
 
-    const res = await fetch(DECISIONS_URL, {
+    const res = await fetch(getDecisionsUrl(), {
       method: "POST",
       headers,
       body: JSON.stringify(body),
