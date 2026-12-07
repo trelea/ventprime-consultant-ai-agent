@@ -50,7 +50,8 @@ export function registerMetaRoutes(app: Hono): void {
     const localTestPsid = process.env.LOCAL_TEST_PSID || "29257894463863561";
     const hasLocalTester =
       eventsForRouting.some((ev) => ev.sender?.id === localTestPsid) ||
-      hasLocalTestCommenter(payload, localTestPsid);
+      hasLocalTestCommenter(payload, localTestPsid) ||
+      extractPageCommentEvents(payload).length > 0;
     const isDev = process.env.NODE_ENV === "development";
     const localUrl = process.env.LOCAL_WEBHOOK_URL;
     const execCtx = (() => {
@@ -193,7 +194,8 @@ export function registerMetaRoutes(app: Hono): void {
     const localTestPsid = process.env.LOCAL_TEST_PSID || "29257894463863561";
     const hasLocalTester =
       eventsForRouting.some((ev) => ev.sender?.id === localTestPsid) ||
-      hasLocalTestCommenter(payload, localTestPsid);
+      hasLocalTestCommenter(payload, localTestPsid) ||
+      extractPageCommentEvents(payload).length > 0;
     const isDev = process.env.NODE_ENV === "development";
     const localUrl = process.env.LOCAL_WEBHOOK_URL;
     const execCtx = (() => {
