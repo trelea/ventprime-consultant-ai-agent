@@ -1,3 +1,5 @@
+import { errInfo } from "./utils.js";
+
 const TOKEN =
   process.env.META_PAGE_ACCESS_TOKEN ||
   process.env.VENTPRIME_SYSTEM_USER_TOKEN ||
@@ -10,13 +12,6 @@ export function maskPsid(psid: string | undefined | null): string {
   if (!psid) return "(none)";
   if (psid.length <= 6) return "***";
   return `${psid.slice(0, 2)}***${psid.slice(-4)}`;
-}
-
-function errInfo(err: unknown): Record<string, unknown> {
-  if (err instanceof Error) {
-    return { name: err.name, message: err.message, stack: err.stack };
-  }
-  return { message: String(err) };
 }
 
 export async function getMessengerUserName(

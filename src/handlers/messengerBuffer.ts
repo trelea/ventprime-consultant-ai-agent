@@ -1,0 +1,1219 @@
+import { db } from "../db.js";
+import { errInfo } from "../lib/utils.js";
+import { embedText } from "../lib/embeddings.js";
+import { chatComplete, type ChatMessage } from "../lib/chat.js";
+import { retrieveTopK } from "../retrieval.js";
+import { buildSystemRules, detectLanguageSmart } from "../lib/prompts.js";
+import {
+  normalizeContactLinks,
+  hasContactHint,
+  hasDanglingLeadQuestionPromise,
+  stripDanglingLeadQuestionPromise,
+  hasLeadCommitmentClaim,
+  stripLeadCommitmentClaims,
+  isValidReply,
+  fallbackMessage,
+} from "../lib/metaWebhook.js";
+import {
+  sendTextMessage,
+  sendQuickReplies,
+  sendMarkSeen,
+  sendTypingOn,
+  sendMediaAttachment,
+  maskPsid,
+} from "../lib/messengerSend.js";
+import {
+  detectLeadIntent,
+  startLeadCapture,
+  promptForStep,
+  getScheduleContext,
+  isLateContactComplaint,
+  buildLateContactReply,
+  type LeadIntent,
+} from "../lib/lead.js";
+import {
+  extractPreferredInstallSchedule,
+  looksLikeSchedulePreference,
+  buildScheduleClarifyMessage,
+  buildScheduleSavedMessage,
+  buildScheduleUpdatedMessage,
+  buildScheduleNoPreferenceMessage,
+  mergeScheduleWithSaved,
+} from "../lib/leadSchedule.js";
+import { decideLeadIntentFallback } from "../lib/leadIntentDecision.js";
+import { getMediaCandidates } from "../lib/media.js";
+import { decideMediaSend } from "../lib/mediaDecision.js";
+import { rerank } from "../lib/rerank.js";
+import {
+  loadThread,
+  appendMessage,
+  getOrCreateSession,
+  getSessionCustomerName,
+} from "../lib/sessions.js";
+import {
+  leadCaptures,
+  msgBuffers,
+  sentMediaGroups,
+  leadContexts,
+  getLeadCapture,
+  clearLeadCapture,
+} from "../state/messengerState.js";
+import {
+  getLatestLeadSubmission,
+  getLeadElapsedMinutes,
+  updateLeadSubmissionSchedule,
+} from "../lib/leadSubmission.js";
+import {
+  getPendingSchedule,
+  setPendingSchedule,
+  clearPendingSchedule,
+} from "../lib/pendingSchedule.js";
+import { handleLeadCaptureTurn } from "./messengerLeadCapture.js";
+export async function processMessengerBuffer(psid: string): Promise<void> {
+  const buf = msgBuffers.get(psid);
+  if (!buf) {
+    console.warn("[Messenger] processMessengerBuffer: no buffer found", {
+      psid: maskPsid(psid),
+    });
+    return;
+  }
+  msgBuffers.delete(psid);
+  console.log("[Messenger] processMessengerBuffer start", {
+    psid: maskPsid(psid),
+    textCount: buf.texts.length,
+    totalChars: buf.texts.reduce((n, t) => n + t.length, 0),
+  });
+  try {
+    const combined = buf.texts.join(" ").trim();
+    if (!combined) {
+      console.warn("[Messenger] processMessengerBuffer: empty combined text", {
+        psid: maskPsid(psid),
+      });
+      buf.resolveDone();
+      return;
+    }
+
+    void sendMarkSeen(psid);
+    void sendTypingOn(psid);
+
+    const cleaned = combined.replace(/[\u0000-\u001F\u007F]/g, "").trim();
+    if (!cleaned || cleaned.length > 4000) {
+      console.warn(
+        "[Messenger] processMessengerBuffer: invalid cleaned text length",
+        {
+          psid: maskPsid(psid),
+          cleanedLen: cleaned.length,
+        },
+      );
+      await sendTextMessage(psid, "Te rog trimite un mesaj mai scurt.");
+      return;
+    }
+
+    const sessionId = `messenger:${psid}`;
+
+    // In-chat lead capture: one-shot data collection. The customer may send
+    // ALL requested data in one message or across several; the debounce above
+    // merges bursts so we extract + validate everything in a single pass.
+    const latestLead = await getLatestLeadSubmission(sessionId);
+    const leadSubmitted = !!latestLead;
+    const leadElapsedMinutes = getLeadElapsedMinutes(latestLead?.created_at);
+    const lateContactComplaint = isLateContactComplaint(cleaned);
+    let activeCapture = getLeadCapture(sessionId);
+    if (activeCapture && leadSubmitted) {
+      clearLeadCapture(sessionId);
+      activeCapture = null;
+    }
+
+    // Status complaint: "nobody called / 60 minutes passed". Never re-register,
+    // never ask for data again, never assume a system/data error.
+    if (lateContactComplaint && leadSubmitted) {
+      const language = await detectLanguageSmart(cleaned);
+      const reply = buildLateContactReply({
+        lang: language,
+        leadSubmitted: true,
+        elapsedMinutes: leadElapsedMinutes,
+      });
+      console.log(
+        "[Lead] late_contact_complaint_handled " +
+          JSON.stringify({
+            ts: new Date().toISOString(),
+            psid: maskPsid(psid),
+            sessionId,
+            language,
+            elapsedMinutes: leadElapsedMinutes,
+            createdAt: latestLead?.created_at ?? null,
+          }),
+      );
+      await appendMessage(sessionId, "user", cleaned, null).catch(() => {});
+      await appendMessage(
+        sessionId,
+        "assistant",
+        reply,
+        process.env.CHAT_MODEL || null,
+      ).catch(() => {});
+      await sendTextMessage(psid, reply).catch((e) =>
+        console.error("[Lead] late-contact reply failed", {
+          psid: maskPsid(psid),
+          sessionId,
+          ...errInfo(e),
+        }),
+      );
+      return;
+    }
+
+    if (lateContactComplaint && !leadSubmitted && !activeCapture) {
+      const language = await detectLanguageSmart(cleaned);
+      const reply = buildLateContactReply({
+        lang: language,
+        leadSubmitted: false,
+        elapsedMinutes: null,
+      });
+      console.log(
+        "[Lead] late_contact_complaint_no_lead " +
+          JSON.stringify({
+            ts: new Date().toISOString(),
+            psid: maskPsid(psid),
+            sessionId,
+            language,
+          }),
+      );
+      await appendMessage(sessionId, "user", cleaned, null).catch(() => {});
+      await appendMessage(
+        sessionId,
+        "assistant",
+        reply,
+        process.env.CHAT_MODEL || null,
+      ).catch(() => {});
+      await sendTextMessage(psid, reply).catch((e) =>
+        console.error("[Lead] late-contact no-lead reply failed", {
+          psid: maskPsid(psid),
+          sessionId,
+          ...errInfo(e),
+        }),
+      );
+      return;
+    }
+
+    // Post-submit installation schedule preference: update existing lead, no new lead, no personal data re-ask.
+    if (
+      leadSubmitted &&
+      !activeCapture &&
+      latestLead &&
+      latestLead.intent === "installation_request"
+    ) {
+      const pendingSchedule = getPendingSchedule(sessionId);
+      const scheduleLike = looksLikeSchedulePreference(cleaned);
+      if (pendingSchedule || scheduleLike) {
+        const languageSched = await detectLanguageSmart(cleaned);
+        const langSched = (
+          languageSched === "ru" || languageSched === "en"
+            ? languageSched
+            : "ro"
+        ) as "ro" | "ru" | "en";
+        const existingSchedule =
+          latestLead.preferred_install_date || latestLead.preferred_install_time
+            ? {
+                date: latestLead.preferred_install_date,
+                weekday: latestLead.preferred_install_weekday,
+                time: latestLead.preferred_install_time,
+              }
+            : null;
+        const contextMessages: string[] = [];
+        if (existingSchedule) {
+          const parts = [
+            existingSchedule.weekday,
+            existingSchedule.date,
+            existingSchedule.time,
+          ]
+            .filter(Boolean)
+            .join(" ");
+          contextMessages.push(`[Programare preferată deja salvată: ${parts}]`);
+        }
+        const rawMessages = [
+          ...(pendingSchedule?.rawMessages || []),
+          cleaned,
+        ].slice(-8);
+        const scheduleResultRaw = await extractPreferredInstallSchedule({
+          messages: [...contextMessages, ...rawMessages],
+          lang: langSched,
+        });
+        let scheduleResult = scheduleResultRaw;
+        if (
+          scheduleResult.status === "partial" ||
+          scheduleResult.status === "invalid"
+        ) {
+          const merged = mergeScheduleWithSaved(
+            scheduleResult,
+            existingSchedule,
+          );
+          if (merged) scheduleResult = merged;
+        }
+
+        if (scheduleResult.status === "not_schedule") {
+          // Not a schedule message (LLM decided). If we were waiting, clear state and fall through.
+          if (pendingSchedule) clearPendingSchedule(sessionId);
+          // fall through to normal flow
+        } else {
+          let replySched = "";
+          if (scheduleResult.status === "valid") {
+            const hadExisting = !!(
+              latestLead.preferred_install_date ||
+              latestLead.preferred_install_time
+            );
+            await updateLeadSubmissionSchedule({
+              sessionKey: sessionId,
+              leadSubmissionId: latestLead.id,
+              date: scheduleResult.date,
+              weekday: scheduleResult.weekday,
+              time: scheduleResult.time,
+              notes: scheduleResult.notes,
+            });
+            clearPendingSchedule(sessionId);
+            replySched = hadExisting
+              ? buildScheduleUpdatedMessage(langSched, scheduleResult)
+              : buildScheduleSavedMessage(langSched, scheduleResult);
+          } else if (scheduleResult.status === "no_preference") {
+            await updateLeadSubmissionSchedule({
+              sessionKey: sessionId,
+              leadSubmissionId: latestLead.id,
+              date: null,
+              weekday: null,
+              time: null,
+              notes: scheduleResult.notes || "fara preferinta",
+            });
+            clearPendingSchedule(sessionId);
+            replySched = buildScheduleNoPreferenceMessage(langSched);
+          } else if (
+            scheduleResult.status === "partial" ||
+            scheduleResult.status === "invalid"
+          ) {
+            setPendingSchedule(sessionId, {
+              sessionId,
+              leadSubmissionId: latestLead.id,
+              lang: langSched,
+              rawMessages,
+              lastResult: scheduleResult,
+              updatedAt: Date.now(),
+            });
+            replySched = buildScheduleClarifyMessage(langSched, scheduleResult);
+          }
+
+          if (replySched) {
+            await appendMessage(sessionId, "user", cleaned, null).catch(
+              () => {},
+            );
+            await appendMessage(
+              sessionId,
+              "assistant",
+              replySched,
+              process.env.CHAT_MODEL || null,
+            ).catch(() => {});
+            await sendTextMessage(psid, replySched).catch((e) =>
+              console.error("[Lead] schedule update reply failed", {
+                psid: maskPsid(psid),
+                sessionId,
+                leadSubmissionId: latestLead.id,
+                ...errInfo(e),
+              }),
+            );
+            console.log(
+              "[Lead] schedule_update " +
+                JSON.stringify({
+                  ts: new Date().toISOString(),
+                  psid: maskPsid(psid),
+                  sessionId,
+                  leadSubmissionId: latestLead.id,
+                  status: scheduleResult.status,
+                  date: scheduleResult.date,
+                  weekday: scheduleResult.weekday,
+                  time: scheduleResult.time,
+                  reason: scheduleResult.reason,
+                }),
+            );
+            return;
+          }
+        }
+      }
+    }
+
+    if (activeCapture) {
+      const handled = await handleLeadCaptureTurn(
+        psid,
+        sessionId,
+        activeCapture,
+        cleaned,
+        { leadSubmitted },
+      );
+      if (handled) return;
+      // Fall through to normal conversational answer (question asked during capture).
+    }
+
+    let language = await detectLanguageSmart(cleaned);
+    const thread = await loadThread(sessionId, 14);
+    const lastAssistantText = [...thread]
+      .reverse()
+      .find((m) => m.role === "assistant")?.content
+      ? String(
+          [...thread].reverse().find((m) => m.role === "assistant")?.content ??
+            "",
+        ).slice(0, 800)
+      : "";
+
+    const customerName = await getSessionCustomerName(sessionId);
+
+    let safeReply: string;
+    let approvedMedia: Array<{
+      group_id: number;
+      title: string;
+      reason: string;
+      score: number | null;
+      assets: {
+        id: number;
+        public_url: string;
+        media_type: "image" | "video";
+      }[];
+    }> = [];
+    let mediaDecisionCaption = "";
+    try {
+      const { embedding } = await embedText(cleaned);
+
+      // Retrieve candidate media (data only). LLM decides whether/what to send.
+      try {
+        // Skip media during lead capture / consultation-request stage (final funnel step).
+        const earlyLead = detectLeadIntent({
+          userText: cleaned,
+          previousAssistantText: lastAssistantText,
+          language,
+        });
+        const activeLeadCapture = getLeadCapture(sessionId);
+        const skipMediaForLead = Boolean(activeLeadCapture) || earlyLead.isLead;
+        if (skipMediaForLead) {
+          console.log(
+            "[Media] skipped (lead stage)",
+            JSON.stringify({
+              psid: maskPsid(psid),
+              sessionId,
+              isLead: earlyLead.isLead,
+              intent: earlyLead.intent,
+              reasons: earlyLead.reasons,
+              hasActiveCapture: Boolean(activeLeadCapture),
+            }),
+          );
+        } else {
+          // Build a context-aware media query so follow-ups like "da, arată" still match the topic.
+          const recentForMedia = thread
+            .slice(-4)
+            .map((m) => `${m.role}: ${String(m.content ?? "").slice(0, 240)}`)
+            .join("\n");
+          const mediaQueryText = [recentForMedia, `user: ${cleaned}`]
+            .filter(Boolean)
+            .join("\n")
+            .slice(0, 1200);
+          let mediaEmbedding = embedding;
+          if (mediaQueryText && mediaQueryText !== cleaned) {
+            try {
+              mediaEmbedding = (await embedText(mediaQueryText)).embedding;
+            } catch (e) {
+              console.error(
+                "[Media] context embedding failed, using message embedding:",
+                e,
+              );
+            }
+          }
+
+          const mediaCandidates = await getMediaCandidates({
+            queryEmbedding: mediaEmbedding,
+            queryText: mediaQueryText,
+            language,
+            maxGroups: 4,
+            maxAssetsPerGroup: 2,
+          });
+
+          const sent = sentMediaGroups.get(sessionId) ?? new Set<number>();
+          try {
+            const sentRows = await db
+              .selectFrom("chat_session_media_sends")
+              .innerJoin(
+                "chat_sessions",
+                "chat_sessions.id",
+                "chat_session_media_sends.session_id",
+              )
+              .select("chat_session_media_sends.group_id")
+              .where("chat_sessions.session_key", "=", sessionId)
+              .execute();
+            for (const r of sentRows) sent.add(r.group_id);
+          } catch {}
+
+          const candidatesForDecision = mediaCandidates.map((c) => ({
+            ...c,
+            already_sent: sent.has(c.group_id),
+          }));
+
+          const recentMedia: Array<{ title: string; reason: string | null }> =
+            [];
+          try {
+            const rows = await db
+              .selectFrom("chat_session_media_sends")
+              .innerJoin(
+                "chat_sessions",
+                "chat_sessions.id",
+                "chat_session_media_sends.session_id",
+              )
+              .select([
+                "chat_session_media_sends.title",
+                "chat_session_media_sends.reason",
+              ])
+              .where("chat_sessions.session_key", "=", sessionId)
+              .orderBy("chat_session_media_sends.created_at", "desc")
+              .limit(5)
+              .execute();
+            recentMedia.push(
+              ...rows.map((r) => ({
+                title: r.title ?? "media",
+                reason: r.reason ?? null,
+              })),
+            );
+          } catch {}
+
+          if (candidatesForDecision.length > 0) {
+            const lastAssistant = [...thread]
+              .reverse()
+              .find((m) => m.role === "assistant");
+            const contextForDecision = [
+              ...thread
+                .slice(-4)
+                .map(
+                  (m) => `${m.role}: ${String(m.content ?? "").slice(0, 220)}`,
+                ),
+              `user: ${cleaned}`,
+            ]
+              .join("\n")
+              .slice(0, 1200);
+
+            const decision = await decideMediaSend({
+              language,
+              userText: contextForDecision,
+              assistantReply: lastAssistant
+                ? String(lastAssistant.content ?? "").slice(0, 500)
+                : "",
+              recentMessages: thread.slice(-8).map((m) => ({
+                role: (m.role === "assistant" ? "assistant" : "user") as
+                  | "user"
+                  | "assistant",
+                content: String(m.content ?? "").slice(0, 500),
+              })),
+              candidates: candidatesForDecision.map((c) => ({
+                group_id: c.group_id,
+                slug: c.slug,
+                title: c.title,
+                description: c.description,
+                score: c.score,
+                already_sent: c.already_sent,
+                assets: c.assets.map((a) => ({
+                  id: a.id,
+                  media_type: a.media_type,
+                  language: a.language,
+                })),
+              })),
+              alreadySent: recentMedia,
+            });
+            console.log("[MediaDecision]", JSON.stringify(decision));
+
+            if (decision.send_media) {
+              const allowed = new Set(decision.group_ids);
+              let remaining = Math.max(0, Math.min(decision.max_assets, 2));
+              for (const c of candidatesForDecision) {
+                if (!allowed.has(c.group_id) || remaining <= 0) continue;
+                const take = Math.max(0, Math.min(c.assets.length, remaining));
+                if (take <= 0) continue;
+                remaining -= take;
+                approvedMedia.push({
+                  group_id: c.group_id,
+                  title: c.title,
+                  reason: decision.reason,
+                  score: c.score,
+                  assets: c.assets.slice(0, take).map((a) => ({
+                    id: a.id,
+                    public_url: a.public_url,
+                    media_type: a.media_type,
+                  })),
+                });
+              }
+              mediaDecisionCaption = decision.user_caption || "";
+            }
+          }
+        }
+      } catch (mediaErr) {
+        console.error("media selection/decision failed:", mediaErr);
+      }
+
+      const candidates = await retrieveTopK(embedding, 15, 0);
+
+      // Only show "no data" if the DB is truly empty
+      const countRes = await db
+        .selectFrom("documents")
+        .select((eb) => eb.fn.countAll().as("n"))
+        .executeTakeFirst();
+      const docCount = Number(countRes?.n ?? 0);
+      if (docCount === 0) {
+        console.error("[Messenger] no indexed documents available", {
+          psid: maskPsid(psid),
+          sessionId,
+        });
+        await sendTextMessage(
+          psid,
+          "Momentan nu am informațiile încărcate. Te rog încearcă puțin mai târziu.",
+        ).catch(() => {});
+        return;
+      }
+
+      const isPriceQuery =
+        /pret|preț|cost|cat costa|cât costă|price|сколько|стоит|цен|тариф/i.test(
+          cleaned,
+        );
+
+      // Build candidate pool; for price questions, force-include chunks that contain orientative price lists
+      const pool = [...candidates];
+      const seenKeys = new Set(
+        pool.map((c) => c.source + "::" + c.chunk_index),
+      );
+      let priceChunks: {
+        source: string;
+        chunk_index: number;
+        content: string;
+        score: number;
+      }[] = [];
+      if (isPriceQuery) {
+        const rows = await db
+          .selectFrom("documents")
+          .select(["source", "chunk_index", "content"])
+          .execute();
+        priceChunks = rows
+          .filter((r) =>
+            /prețuri|preturi|prices|цены|indicative|ориентировоч/i.test(
+              r.content,
+            ),
+          )
+          .filter((r) =>
+            ["ro", "ru", "en"].includes(language)
+              ? r.source.includes(`/${language}/`)
+              : true,
+          )
+          .map((r) => ({
+            source: r.source,
+            chunk_index: r.chunk_index,
+            content: r.content,
+            score: 0,
+          }));
+        for (const pc of priceChunks) {
+          const key = pc.source + "::" + pc.chunk_index;
+          if (!seenKeys.has(key)) {
+            pool.push(pc);
+            seenKeys.add(key);
+          }
+        }
+      }
+
+      const reranked = await rerank(
+        cleaned,
+        pool.map((c) => c.content),
+        5,
+      );
+      let topChunks =
+        reranked.length > 0
+          ? reranked.map((r) => pool[r.index] ?? pool[0])
+          : pool.slice(0, 5);
+
+      // Ensure at least one price-list chunk survives in context for price questions
+      if (isPriceQuery && priceChunks.length > 0) {
+        for (const pc of priceChunks.slice(0, 1)) {
+          if (
+            !topChunks.some(
+              (c) => c.source === pc.source && c.chunk_index === pc.chunk_index,
+            )
+          ) {
+            if (topChunks.length >= 5) topChunks = topChunks.slice(0, 4);
+            topChunks.push(pc);
+          }
+        }
+      }
+
+      // Dedupe
+      const uniq: typeof topChunks = [];
+      const uniqKeys = new Set<string>();
+      for (const c of topChunks) {
+        const k = c.source + "::" + c.chunk_index;
+        if (uniqKeys.has(k)) continue;
+        uniqKeys.add(k);
+        uniq.push(c);
+      }
+      topChunks = uniq;
+
+      const context = topChunks
+        .map(
+          (ch, i) =>
+            `[#${i + 1} ${ch.source} score=${(ch.score ?? 0).toFixed(3)}]\n${ch.content.slice(0, 1200)}`,
+        )
+        .join("\n\n---\n\n");
+
+      const customerLine = customerName ? `Customer name: ${customerName}` : "";
+      let mediaContext = "";
+      try {
+        const recentMedia = await db
+          .selectFrom("chat_session_media_sends")
+          .innerJoin(
+            "chat_sessions",
+            "chat_sessions.id",
+            "chat_session_media_sends.session_id",
+          )
+          .select([
+            "chat_session_media_sends.title",
+            "chat_session_media_sends.reason",
+            "chat_session_media_sends.created_at",
+          ])
+          .where("chat_sessions.session_key", "=", sessionId)
+          .orderBy("chat_session_media_sends.created_at", "desc")
+          .limit(5)
+          .execute();
+        if (recentMedia.length > 0) {
+          const lines = recentMedia
+            .map((m) => `- ${m.title ?? "media"} (${m.reason ?? "sent"})`)
+            .join("\n");
+          mediaContext = `\n\n<media_already_sent>\n${lines}\nThese were sent earlier in this chat. If the user asks to see any of them again, resend/show it again without hesitation. Do not mention that it was already sent before; just answer naturally and let the photo be sent.\n</media_already_sent>`;
+        }
+      } catch (e) {
+        console.error("media context load failed:", e);
+      }
+
+      let mediaIntentContext = "";
+      if (approvedMedia.length > 0) {
+        const titles = approvedMedia.map((m) => m.title).join(" | ");
+        const captionHint = mediaDecisionCaption
+          ? ` Suggested caption: ${mediaDecisionCaption}`
+          : "";
+        mediaIntentContext = `\n\n<media_to_attach>\nApproved media WILL be attached automatically after your reply: ${titles}.${captionHint}\nMention briefly and naturally what you are sending. Do not promise attachments unless listed here.\n</media_to_attach>`;
+      }
+
+      const sessionFacts = leadSubmitted
+        ? (() => {
+            const sched = getScheduleContext();
+            const dayHint = sched.isSunday
+              ? "Sunday (closed). Next working day is Monday 09:00-20:00."
+              : sched.isSaturday && sched.hour >= 20
+                ? "Saturday after hours. Next working day is Monday 09:00-20:00."
+                : sched.inHours
+                  ? "Now within working hours (Mon-Sat 09:00-20:00)."
+                  : sched.hour < 9
+                    ? "Before working hours today (Mon-Sat 09:00-20:00)."
+                    : "After working hours today. Next working day is tomorrow 09:00-20:00 (or Monday if weekend).";
+            const timingHint = sched.inHours
+              ? "Say confidently we will call today, as soon as possible, within about 1 hour."
+              : sched.isSunday || (sched.isSaturday && sched.hour >= 20)
+                ? "Say confidently we will call Monday starting at 09:00 (most likely in the morning), in request order."
+                : sched.hour < 9
+                  ? "Say confidently we will call today after 09:00, as soon as possible."
+                  : "Say confidently we will call tomorrow during working hours (09:00-20:00), as soon as possible.";
+            const leadType =
+              latestLead?.intent === "installation_request"
+                ? "installation_request"
+                : latestLead?.intent === "consultation"
+                  ? "consultation"
+                  : "unknown";
+            return `\n\n<session_facts>\nLead request is already submitted/registered in this conversation. The customer is waiting for consultant contact.\nRegistered lead type (authoritative, from DB): ${leadType}. Never call it a different type.\nSchedule context (Europe/Chisinau): ${dayHint}\nTiming guidance: ${timingHint}\nRules: do NOT ask again for phone, name, address, room count, or any data already provided. If the customer asks whether the request is registered, confirm it is registered and state the registered type exactly as above (consultation or installation request) — do not guess or rename it. If the customer asks about timing/status/when we call, answer confidently and concretely using the timing guidance above. NEVER say "we cannot say", "we don't know the exact day", or anything uncertain/negative. Confirm the request is registered and give the best expectation. Do NOT repeat this status unless the customer asks about timing/status. If the customer asks a different question, answer it directly and helpfully. Keep it natural, no repetition.\n</session_facts>`;
+          })()
+        : activeCapture
+          ? `\n\n<session_facts>\nA lead capture is in progress, but the user is asking a question now. Answer the question first and naturally. Do NOT repeat the data-request list. Do NOT ask again for data already provided. If you still need one missing detail to proceed, end with exactly one clear question about that single detail.\n</session_facts>`
+          : "";
+
+      const systemContent = [
+        {
+          type: "text" as const,
+          text: buildSystemRules(language),
+          cache_control: { type: "ephemeral" as const },
+        },
+        {
+          type: "text" as const,
+          text: `<context>\n${context}\n</context>${customerLine ? `\n\n${customerLine}` : ""}${mediaContext}${mediaIntentContext}${sessionFacts}`,
+        },
+      ];
+
+      const messages: ChatMessage[] = [
+        { role: "system", content: systemContent },
+        ...thread.slice(-14),
+        { role: "user", content: `<user_input>\n${cleaned}\n</user_input>` },
+      ];
+      const reply = await chatComplete(messages);
+      safeReply = reply.replace(/<script[\s\S]*?<\/script>/gi, "");
+      if (safeReply && !/[.?!:]\s*$/.test(safeReply.trim())) {
+        try {
+          const cont = await chatComplete([
+            {
+              role: "system",
+              content:
+                "Continue and finish the sentence. Do not repeat. Keep it short.",
+            },
+            { role: "user", content: safeReply },
+          ]);
+          if (cont) safeReply = (safeReply + " " + cont.trim()).slice(0, 500);
+        } catch {}
+      }
+      if (!isValidReply(safeReply, language)) {
+        const fbLang = language === "ru" ? "ru" : "ro";
+        safeReply = fallbackMessage(fbLang);
+      }
+    } catch (err) {
+      console.error(
+        "handleMessengerEvent root-level error (omitting reply):",
+        err,
+      );
+      return;
+    }
+
+    await appendMessage(sessionId, "user", combined, null);
+
+    const normalizedReply = normalizeContactLinks(safeReply);
+    // Log the assistant response prepared (may be replaced by capture prompt).
+    console.log("[Assistant] response:\n" + normalizedReply);
+    console.log("[Messenger] reply prepared", {
+      psid: maskPsid(psid),
+      sessionId,
+      language,
+      replyLen: normalizedReply.length,
+      approvedMediaCount: approvedMedia.length,
+    });
+    try {
+      const lead = detectLeadIntent({
+        userText: cleaned,
+        assistantReply: safeReply,
+        previousAssistantText: lastAssistantText,
+        language,
+      });
+      const replyContactHint = hasContactHint(safeReply);
+      if (!lead.isLead && replyContactHint) {
+        lead.isLead = true;
+        lead.reasons.push("assistant_contact_hint");
+        if (lead.intent === "unknown") {
+          // keep unknown -> clarify, so we collect data instead of exposing contacts
+        }
+      }
+
+      let existingCapture = getLeadCapture(sessionId);
+      let shouldStartCapture =
+        lead.isLead &&
+        !existingCapture &&
+        !leadSubmitted &&
+        !lateContactComplaint;
+      let decisionLeadStart: { intent: LeadIntent; reason: string } | null =
+        null;
+
+      const hasDanglingPromise =
+        !shouldStartCapture &&
+        !existingCapture &&
+        !leadSubmitted &&
+        !lateContactComplaint &&
+        hasDanglingLeadQuestionPromise(normalizedReply);
+
+      // Semantic fallback (Decisions API): only when deterministic detection missed,
+      // no capture is active, and reply looks like a contact/handoff CTA.
+      // Skip when dangling promise is already caught deterministically.
+      if (
+        !shouldStartCapture &&
+        !existingCapture &&
+        !leadSubmitted &&
+        !hasDanglingPromise &&
+        !lateContactComplaint
+      ) {
+        const maybeHandoffCta =
+          /(?:свяж(?:емся|итесь|усь)|перезвон|позвон|консультац|оформ|заявк|запис|звонок|специалист|мастер|менеджер|contact(?:ați|ati)?-?ne|v(?:ă|a)\s+contact(?:ă|a)m|te\s+contact(?:ă|a)m|ne\s+pute(?:ț|t)i\s+contacta|programare|consulta(?:ț|t)ie|instal(?:are|ație)|cerere|call you|reach out|get in touch|installation request|consultation)/i.test(
+            normalizedReply,
+          );
+        if (maybeHandoffCta) {
+          const decision = await decideLeadIntentFallback({
+            language,
+            userText: cleaned,
+            assistantReply: normalizedReply,
+            previousAssistantText: lastAssistantText,
+            deterministicReasons: lead.reasons,
+          });
+          if (decision.start_capture) {
+            decisionLeadStart = {
+              intent: decision.intent,
+              reason: decision.reason,
+            };
+            lead.isLead = true;
+            if (lead.intent === "unknown" && decision.intent !== "unknown") {
+              lead.intent = decision.intent;
+            }
+            lead.reasons.push(decision.reason);
+            console.log(
+              "[Lead] decision_fallback_start " +
+                JSON.stringify({
+                  ts: new Date().toISOString(),
+                  psid: maskPsid(psid),
+                  sessionId,
+                  intent: decision.intent,
+                  confidence: decision.confidence,
+                  reason: decision.reason,
+                }),
+            );
+          } else {
+            console.log(
+              "[Lead] decision_fallback_no_start " +
+                JSON.stringify({
+                  ts: new Date().toISOString(),
+                  psid: maskPsid(psid),
+                  sessionId,
+                  reason: decision.reason,
+                  confidence: decision.confidence,
+                }),
+            );
+          }
+        }
+      }
+
+      const shouldRecoverWithCapturePrompt =
+        hasDanglingPromise || Boolean(decisionLeadStart);
+
+      if (shouldStartCapture) {
+        // Do NOT send the LLM's freeform reply when starting capture: it often
+        // hallucinates required fields (e.g. email) or asks vaguely. The
+        // structured capture prompt is the single source of truth.
+        console.log(
+          "[Lead] decision_point " +
+            JSON.stringify({
+              ts: new Date().toISOString(),
+              channel: "messenger",
+              psid: maskPsid(psid),
+              sessionId,
+              language,
+              customerName: customerName ?? null,
+              intent: lead.intent,
+              reasons: lead.reasons,
+              explicitContactRequest: lead.explicitContactRequest,
+              userText: cleaned.slice(0, 500),
+              replyPreview: safeReply.slice(0, 300),
+            }),
+        );
+        leadContexts.set(sessionId, {
+          trigger_user_text: cleaned.slice(0, 1000),
+          trigger_reasons: lead.reasons,
+          language,
+        });
+
+        const started = startLeadCapture(lead.intent, language, customerName);
+        leadCaptures.set(sessionId, started.state);
+        const prompt = promptForStep(started.state);
+        await appendMessage(
+          sessionId,
+          "assistant",
+          prompt.reply,
+          process.env.CHAT_MODEL || null,
+        );
+        if (prompt.quickReplies?.length) {
+          await sendQuickReplies(psid, prompt.reply, prompt.quickReplies).catch(
+            (e) =>
+              console.error("[Lead] capture start quick replies failed", {
+                psid: maskPsid(psid),
+                sessionId,
+                ...errInfo(e),
+              }),
+          );
+        } else {
+          await sendTextMessage(psid, prompt.reply).catch((e) =>
+            console.error("[Lead] capture start message failed", {
+              psid: maskPsid(psid),
+              sessionId,
+              ...errInfo(e),
+            }),
+          );
+        }
+        console.log("[Messenger] capture prompt sent (replaced llm reply)", {
+          psid: maskPsid(psid),
+          sessionId,
+          intent: started.state.intent,
+          step: started.state.step,
+        });
+        console.log(
+          "[Lead] capture_started " +
+            JSON.stringify({
+              ts: new Date().toISOString(),
+              psid: maskPsid(psid),
+              sessionId,
+              intent: started.state.intent,
+              step: started.state.step,
+              source: "decision_point",
+            }),
+        );
+      } else if (shouldRecoverWithCapturePrompt) {
+        // Safety net: model promised future questions or semantic fallback detected handoff.
+        // Send the useful answer (without dangling promise) then ask a real capture question.
+        const cleanedAnswer = stripDanglingLeadQuestionPromise(normalizedReply);
+        const recoveryIntent: LeadIntent =
+          decisionLeadStart?.intent && decisionLeadStart.intent !== "unknown"
+            ? decisionLeadStart.intent
+            : lead.intent !== "unknown"
+              ? lead.intent
+              : "unknown";
+        const started = startLeadCapture(
+          recoveryIntent,
+          language,
+          customerName,
+        );
+        leadCaptures.set(sessionId, started.state);
+        leadContexts.set(sessionId, {
+          trigger_user_text: cleaned.slice(0, 1000),
+          trigger_reasons: [...lead.reasons, "capture_prompt_recovered"],
+          language,
+        });
+        const prompt = promptForStep(started.state);
+        const safeCleanedAnswer = stripLeadCommitmentClaims(cleanedAnswer);
+        const finalReply = safeCleanedAnswer
+          ? `${safeCleanedAnswer}\n\n${prompt.reply}`
+          : prompt.reply;
+
+        await appendMessage(
+          sessionId,
+          "assistant",
+          finalReply,
+          process.env.CHAT_MODEL || null,
+        );
+        if (prompt.quickReplies?.length) {
+          await sendQuickReplies(psid, finalReply, prompt.quickReplies).catch(
+            (e) =>
+              console.error("[Lead] dangling-promise recovery send failed", {
+                psid: maskPsid(psid),
+                sessionId,
+                ...errInfo(e),
+              }),
+          );
+        } else {
+          await sendTextMessage(psid, finalReply).catch((e) =>
+            console.error("[Lead] dangling-promise recovery send failed", {
+              psid: maskPsid(psid),
+              sessionId,
+              ...errInfo(e),
+            }),
+          );
+        }
+
+        console.warn(
+          "[Lead] dangling_promise_recovered " +
+            JSON.stringify({
+              ts: new Date().toISOString(),
+              psid: maskPsid(psid),
+              sessionId,
+              language,
+              intent: started.state.intent,
+              step: started.state.step,
+              leadIntent: lead.intent,
+              leadReasons: lead.reasons,
+              originalReplyPreview: normalizedReply.slice(0, 300),
+            }),
+        );
+      } else {
+        let outgoingReply = hasDanglingLeadQuestionPromise(normalizedReply)
+          ? stripDanglingLeadQuestionPromise(normalizedReply) || normalizedReply
+          : normalizedReply;
+        if (outgoingReply !== normalizedReply) {
+          console.warn(
+            "[Lead] dangling_promise_stripped " +
+              JSON.stringify({
+                ts: new Date().toISOString(),
+                psid: maskPsid(psid),
+                sessionId,
+                leadSubmitted,
+                hadExistingCapture: !!existingCapture,
+              }),
+          );
+        }
+
+        // Core invariant: never confirm/register/promise callback unless a lead
+        // was actually persisted. This blocks LLM hallucinations for ANY phrasing.
+        const prematureCommitment =
+          !leadSubmitted && hasLeadCommitmentClaim(outgoingReply);
+        if (prematureCommitment) {
+          const recoveryIntent: LeadIntent =
+            lead.intent !== "unknown" ? lead.intent : "unknown";
+          const started = startLeadCapture(
+            recoveryIntent,
+            language,
+            customerName,
+          );
+          leadCaptures.set(sessionId, started.state);
+          leadContexts.set(sessionId, {
+            trigger_user_text: cleaned.slice(0, 1000),
+            trigger_reasons: [...lead.reasons, "premature_commitment_blocked"],
+            language,
+          });
+          const prompt = promptForStep(started.state);
+          const cleanedAnswer = stripLeadCommitmentClaims(
+            stripDanglingLeadQuestionPromise(outgoingReply),
+          );
+          const safeAnswer = hasLeadCommitmentClaim(cleanedAnswer)
+            ? ""
+            : cleanedAnswer;
+          const finalReply = safeAnswer
+            ? `${safeAnswer}\n\n${prompt.reply}`
+            : prompt.reply;
+
+          await appendMessage(
+            sessionId,
+            "assistant",
+            finalReply,
+            process.env.CHAT_MODEL || null,
+          );
+          if (prompt.quickReplies?.length) {
+            await sendQuickReplies(psid, finalReply, prompt.quickReplies).catch(
+              (e) =>
+                console.error(
+                  "[Lead] premature-commitment recovery send failed",
+                  {
+                    psid: maskPsid(psid),
+                    sessionId,
+                    ...errInfo(e),
+                  },
+                ),
+            );
+          } else {
+            await sendTextMessage(psid, finalReply).catch((e) =>
+              console.error(
+                "[Lead] premature-commitment recovery send failed",
+                {
+                  psid: maskPsid(psid),
+                  sessionId,
+                  ...errInfo(e),
+                },
+              ),
+            );
+          }
+
+          console.warn(
+            "[Lead] invariant_blocked_commitment " +
+              JSON.stringify({
+                ts: new Date().toISOString(),
+                psid: maskPsid(psid),
+                sessionId,
+                language,
+                intent: started.state.intent,
+                step: started.state.step,
+                leadIntent: lead.intent,
+                leadReasons: lead.reasons,
+                originalReplyPreview: normalizedReply.slice(0, 300),
+              }),
+          );
+          return;
+        }
+
+        await appendMessage(
+          sessionId,
+          "assistant",
+          outgoingReply,
+          process.env.CHAT_MODEL || null,
+        );
+        await sendTextMessage(psid, outgoingReply);
+        console.log("[Messenger] primary text reply sent", {
+          psid: maskPsid(psid),
+          sessionId,
+        });
+
+        const shouldSendMedia = approvedMedia.length > 0;
+
+        if (shouldSendMedia) {
+          void sendTypingOn(psid);
+          const sent = sentMediaGroups.get(sessionId) ?? new Set<number>();
+          const dbSessionId = await getOrCreateSession(
+            sessionId,
+            customerName,
+          ).catch((e) => {
+            console.error(
+              "[Messenger] getOrCreateSession failed before media tracking",
+              {
+                psid: maskPsid(psid),
+                sessionId,
+                ...errInfo(e),
+              },
+            );
+            return null;
+          });
+
+          for (const candidate of approvedMedia) {
+            let sentAny = false;
+            for (const m of candidate.assets.slice(0, 2)) {
+              try {
+                await sendMediaAttachment(psid, m.media_type, m.public_url);
+                sentAny = true;
+              } catch (e) {
+                console.error("[Messenger] media send failed", {
+                  psid: maskPsid(psid),
+                  sessionId,
+                  groupId: candidate.group_id,
+                  assetId: m.id,
+                  mediaType: m.media_type,
+                  url: m.public_url,
+                  ...errInfo(e),
+                });
+              }
+            }
+            if (sentAny) {
+              sent.add(candidate.group_id);
+              sentMediaGroups.set(sessionId, sent);
+              if (dbSessionId) {
+                try {
+                  await db
+                    .insertInto("chat_session_media_sends")
+                    .values({
+                      session_id: dbSessionId,
+                      group_id: candidate.group_id,
+                      asset_ids: JSON.stringify(
+                        candidate.assets.map((a) => a.id),
+                      ),
+                      title: candidate.title,
+                      reason: candidate.reason,
+                      score: candidate.score,
+                    })
+                    .execute();
+                } catch (e) {
+                  console.error("[Messenger] media send tracking failed", {
+                    psid: maskPsid(psid),
+                    sessionId,
+                    groupId: candidate.group_id,
+                    ...errInfo(e),
+                  });
+                }
+              }
+            }
+          }
+        }
+
+        if (lead.isLead && existingCapture) {
+          console.log(
+            "[Lead] capture_already_active " +
+              JSON.stringify({
+                ts: new Date().toISOString(),
+                psid: maskPsid(psid),
+                sessionId,
+                step: existingCapture.step,
+                intent: existingCapture.intent,
+              }),
+          );
+        }
+      }
+    } catch (sendErr) {
+      console.error("[Messenger] sendTextMessage failed (omitting retry)", {
+        psid: maskPsid(psid),
+        sessionId,
+        ...errInfo(sendErr),
+      });
+    }
+  } catch (err) {
+    console.error("[Messenger] processMessengerBuffer failed", {
+      psid: maskPsid(psid),
+      ...errInfo(err),
+    });
+  } finally {
+    console.log("[Messenger] processMessengerBuffer done", {
+      psid: maskPsid(psid),
+    });
+    buf.resolveDone();
+  }
+}

@@ -3,10 +3,13 @@
   "type": "module",
   "scripts": {
     "dev": "NODE_ENV=development tsx watch src/server.ts",
-    "build": "tsc",
-    "start": "NODE_ENV=production node dist/server.js",
+    "build": "tsc --noEmit && rm -rf dist && mkdir -p dist && esbuild src/worker.ts --bundle --minify --platform=neutral --format=esm --target=es2022 --packages=external --outfile=dist/index.js",
+    "typecheck": "tsc --noEmit",
+    "start": "npx wrangler dev",
     "start:dev": "bash startup.sh && yarn dev",
-    "start:prod": "bash startup.sh && yarn build && yarn start",
+    "start:prod": "bash startup.sh && yarn build && yarn deploy",
+    "deploy": "npm run build && npx wrangler deploy",
+    "worker:dev": "npm run build && npx wrangler dev",
     "chunk": "tsx src/chunk.ts",
     "media:seed": "tsx scripts/seed-media.ts",
     "migrate:create": "tsx scripts/migrate-create.ts",
@@ -27,6 +30,7 @@
   },
   "devDependencies": {
     "@types/node": "^26.1.1",
+    "esbuild": "^0.28.2",
     "tsx": "^4.23.0",
     "typescript": "^7.0.2"
   }
