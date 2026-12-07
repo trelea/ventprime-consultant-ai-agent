@@ -15,12 +15,26 @@ export interface ChatMessage {
   content: string | ContentBlock[];
 }
 
-async function requestCompletion(messages: ChatMessage[]): Promise<string> {
+export interface ChatCompletionOptions {
+  temperature?: number;
+  top_p?: number;
+  max_tokens?: number;
+}
+
+async function requestCompletion(
+  messages: ChatMessage[],
+  opts?: ChatCompletionOptions,
+): Promise<string> {
   const apiKey = process.env.OPENROUTER_API_KEY;
   if (!apiKey) throw new Error("OPENROUTER_API_KEY is not set");
 
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), CHAT_TIMEOUT_MS);
+  console.log("[Chat] request", {
+    model: getModel(),
+    messages: messages.length,
+    opts: opts ?? null,
+  });
   try {
     const res = await fetch(CHAT_URL, {
       method: "POST",
@@ -31,9 +45,10 @@ async function requestCompletion(messages: ChatMessage[]): Promise<string> {
       body: JSON.stringify({
         model: getModel(),
         messages,
-        temperature: 0.3,
-        top_p: 0.9,
-        max_tokens: Number(process.env.CHAT_MAX_TOKENS) || 1024,
+        temperature: opts?.temperature ?? 0.3,
+        top_p: opts?.top_p ?? 0.9,
+        max_tokens:
+          opts?.max_tokens ?? (Number(process.env.CHAT_MAX_TOKENS) || 1024),
         reasoning: { effort: "high" },
       }),
       signal: controller.signal,
@@ -47,18 +62,27 @@ async function requestCompletion(messages: ChatMessage[]): Promise<string> {
     const json = (await res.json()) as {
       choices?: { message?: { content?: string } }[];
     };
-    return json.choices?.[0]?.message?.content?.trim() ?? "";
+    const content = json.choices?.[0]?.message?.content?.trim() ?? "";
+    console.log("[Chat] completion ok", {
+      model: getModel(),
+      contentLen: content.length,
+      content: content.slice(0, 300),
+    });
+    return content;
   } finally {
     clearTimeout(timer);
   }
 }
 
-export async function chatComplete(messages: ChatMessage[]): Promise<string> {
+export async function chatComplete(
+  messages: ChatMessage[],
+  opts?: ChatCompletionOptions,
+): Promise<string> {
   try {
-    return await requestCompletion(messages);
+    return await requestCompletion(messages, opts);
   } catch (firstErr) {
     // One retry (covers timeout / transient network or provider errors).
     console.error("[Chat] request failed, retrying once:", firstErr);
-    return await requestCompletion(messages);
+    return await requestCompletion(messages, opts);
   }
 }

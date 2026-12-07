@@ -2,9 +2,20 @@
 //
 // Whenever someone comments on a Facebook Page post, Meta delivers a webhook
 // payload (object: "page", entry[].changes[] with field: "feed" and
-// value.item === "comment"). This module only extracts those events and logs
-// their full details to the console. It does NOT reply, call the Graph API,
-// or persist anything.
+// value.item === "comment"). This module extracts those events, logs them,
+// and (for incoming comments on our posts) triggers a short private reply
+// to the commenter plus a short public reply.
+
+import { db } from "../db.js";
+import { detectLanguageSmart } from "./prompts.js";
+import { errInfo } from "./utils.js";
+import { getOrCreateSession, appendMessage } from "./sessions.js";
+import {
+  fetchPostContext,
+  sendPrivateReply,
+  sendPublicReply,
+} from "./metaGraph.js";
+import { generateCommentReply, generatePublicReply } from "./commentReply.js";
 
 export interface PageCommentFrom {
   id?: string;
@@ -142,10 +153,201 @@ export function isIncomingCommentOnOurPost(
 export async function handlePageCommentEvent(
   event: PageCommentEvent,
 ): Promise<void> {
-  // Log only the incoming comment payload; no further processing.
   console.log(
     "[Meta][PageComment] incoming\n" + JSON.stringify(event.raw, null, 2),
   );
+
+  const commentId = event.commentId;
+  const postId = event.postId;
+  const fromId = event.from?.id;
+  const commentText = event.message || "";
+
+  if (!commentId || !postId) {
+    console.warn("[Meta][PageComment] skip: missing commentId/postId", {
+      commentId,
+      postId,
+    });
+    return;
+  }
+
+  // Skip very short / empty comments to avoid spamming.
+  if (commentText.trim().length < 3) {
+    console.log("[Meta][PageComment] skip: comment too short", { commentId });
+    return;
+  }
+
+  // Dedup: only one reply per comment.
+  try {
+    const existing = await db
+      .selectFrom("page_comment_replies")
+      .select("id")
+      .where("comment_id", "=", commentId)
+      .executeTakeFirst();
+    if (existing) {
+      console.log("[Meta][PageComment] skip: already replied", { commentId });
+      return;
+    }
+  } catch (e) {
+    console.error("[Meta][PageComment] dedup check failed", {
+      commentId,
+      ...errInfo(e),
+    });
+  }
+
+  // 1. Fetch post context.
+  let postText = "";
+  let media: {
+    type: string;
+    url: string;
+    title?: string;
+    description?: string;
+  }[] = [];
+  try {
+    const ctx = await fetchPostContext(postId);
+    postText = ctx.text;
+    media = ctx.media;
+    console.log("[Meta][PageComment] post context fetched", {
+      commentId,
+      postId,
+      textLen: postText.length,
+      mediaCount: media.length,
+    });
+  } catch (e) {
+    console.error("[Meta][PageComment] fetchPostContext failed", {
+      commentId,
+      postId,
+      ...errInfo(e),
+    });
+    // Fallback: use comment text only.
+    postText = commentText;
+  }
+
+  // 2. Detect language.
+  const lang = (await detectLanguageSmart(
+    commentText || postText || "ro",
+  ).catch(() => "ro")) as "ro" | "ru" | "en";
+
+  // 3. Generate short DM.
+  let dmText = "";
+  try {
+    dmText = await generateCommentReply({
+      lang,
+      postText,
+      media,
+      commentText,
+      commenterName: event.from?.name,
+    });
+    console.log("[Meta][PageComment] dm generated", {
+      commentId,
+      text: dmText,
+    });
+  } catch (e) {
+    console.error("[Meta][PageComment] generateCommentReply failed", {
+      commentId,
+      ...errInfo(e),
+    });
+    return;
+  }
+  if (!dmText) {
+    console.warn("[Meta][PageComment] empty generated reply", { commentId });
+    return;
+  }
+
+  // 3b. Generate short public reply (LLM, very short, varied).
+  let publicText = "";
+  try {
+    publicText = await generatePublicReply({
+      lang,
+      postText,
+      media,
+      commentText,
+      commenterName: event.from?.name,
+    });
+    console.log("[Meta][PageComment] public reply generated", {
+      commentId,
+      text: publicText,
+    });
+  } catch (e) {
+    console.error("[Meta][PageComment] generatePublicReply failed", {
+      commentId,
+      ...errInfo(e),
+    });
+  }
+
+  // 4. Dedup insert (atomic-ish). If insert fails (duplicate), skip sending.
+  let inserted = false;
+  try {
+    await db
+      .insertInto("page_comment_replies")
+      .values({
+        comment_id: commentId,
+        post_id: postId,
+        from_id: fromId ?? null,
+        language: lang,
+        reply_text: dmText,
+      })
+      .execute();
+    inserted = true;
+  } catch (e) {
+    // likely unique constraint violation -> already replied
+    console.log("[Meta][PageComment] skip: already replied (insert)", {
+      commentId,
+      ...errInfo(e),
+    });
+    return;
+  }
+
+  if (!inserted) return;
+
+  // 4b. Start/keep a chat session for this commenter (one per user across comments/posts).
+  const sessionKey = fromId ? String(fromId) : null;
+  if (sessionKey) {
+    try {
+      await getOrCreateSession(sessionKey, event.from?.name);
+      if (commentText.trim()) {
+        await appendMessage(sessionKey, "user", commentText);
+      }
+      await appendMessage(
+        sessionKey,
+        "assistant",
+        dmText,
+        process.env.CHAT_MODEL || null,
+      );
+      console.log("[Meta][PageComment] session tracked", {
+        commentId,
+        sessionKey,
+      });
+    } catch (e) {
+      console.error("[Meta][PageComment] session tracking failed", {
+        commentId,
+        ...errInfo(e),
+      });
+    }
+  }
+
+  // 5. FIRST: reply to the comment (public).
+  if (publicText) {
+    try {
+      await sendPublicReply(commentId, publicText);
+      console.log("[Meta][PageComment] public reply sent", { commentId });
+    } catch (e) {
+      console.error("[Meta][PageComment] sendPublicReply failed", {
+        commentId,
+        ...errInfo(e),
+      });
+    }
+  }
+
+  // 6. THEN: send message over chat (private DM).
+  try {
+    await sendPrivateReply(commentId, dmText);
+    console.log("[Meta][PageComment] private reply sent", { commentId });
+  } catch (e) {
+    console.error("[Meta][PageComment] sendPrivateReply failed", {
+      commentId,
+      ...errInfo(e),
+    });
+  }
 }
 
 export const handlePageComment = handlePageCommentEvent;

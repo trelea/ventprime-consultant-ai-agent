@@ -104,6 +104,23 @@ export interface Database {
     is_real_quality: number;
     submitted_payload: string;
   };
+  page_comment_replies: {
+    id: Generated<number>;
+    comment_id: string;
+    post_id: string | null;
+    from_id: string | null;
+    language: string | null;
+    reply_text: string | null;
+    sent_at: Generated<string>;
+  };
+  page_posts: {
+    id: Generated<number>;
+    post_id: string;
+    data: string;
+    fetched_at: Generated<string>;
+    created_at: Generated<string>;
+    updated_at: Generated<string>;
+  };
 }
 
 function createDb(): Kysely<Database> {
