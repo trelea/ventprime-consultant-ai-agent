@@ -4,6 +4,7 @@ import {
   regenerateWithoutWindowTypeQuestion,
   introducesUnpromptedKitchenHood,
   regenerateWithoutUnpromptedKitchenHood,
+  normalizeDashes,
 } from "./prompts.js";
 
 export type CommentReplyLang = "ro" | "ru" | "en";
@@ -111,7 +112,7 @@ Write the short private intro message now.`;
     reply = await regenerateWithoutUnpromptedKitchenHood(messages, reply, l);
   }
   // trim and cap length
-  let out = (reply || "").trim();
+  let out = normalizeDashes((reply || "").trim());
   if (out.length > 400) out = out.slice(0, 397).trim() + "...";
   console.log("[CommentReply] generateCommentReply", { lang: l, text: out });
   return out;
@@ -155,7 +156,7 @@ Write the very short public reply now.`;
       top_p: 0.95,
       max_tokens: 60,
     });
-    let out = (reply || "").trim();
+    let out = normalizeDashes((reply || "").trim());
     // strip surrounding quotes if any
     out = out.replace(/^["'«»]+|["'«»]+$/g, "").trim();
     if (!out) throw new Error("empty public reply");

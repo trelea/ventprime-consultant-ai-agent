@@ -19,7 +19,7 @@ import {
   sendQuickReplies,
   maskPsid,
 } from "../lib/messengerSend.js";
-import { applyLeadCaptureInput, promptForStep } from "../lib/lead.js";
+import { applyLeadCaptureInput, promptForStep, missingReply } from "../lib/lead.js";
 import type { LeadCaptureState } from "../lib/lead.js";
 import {
   leadCaptures,
@@ -158,6 +158,14 @@ export async function handleLeadCaptureTurn(
             }),
         );
       }
+      // Ensure missing required fields are still asked, even during passthrough.
+      const missingNow = result.missing ?? [];
+      if (missingNow.length > 0) {
+        const ask = missingReply(state.lang, missingNow, result.invalidFields ?? []);
+        safeReply = safeReply.trim()
+          ? `${safeReply.trim()}\n\n${ask}`
+          : ask;
+      }
       await appendMessage(
         sessionId,
         "assistant",
@@ -213,12 +221,30 @@ export async function handleLeadCaptureTurn(
     );
 
     // Medium validation (LLM) + store ALL leads in DB.
+    // Duplicate phone check (same normalized number already in DB).
+    let duplicatePhone = false;
+    try {
+      const { normalized } = (
+        await import("../lib/moldovaValidators.js")
+      ).validatePhone(result.submission.phone);
+      const existing = await db
+        .selectFrom("lead_submissions")
+        .select("id")
+        .where("phone_normalized", "=", normalized)
+        .executeTakeFirst();
+      duplicatePhone = !!existing;
+    } catch (e) {
+      console.error("[Lead] duplicate phone check failed:", e);
+    }
+
     let quality;
     try {
       quality = await assessLeadQuality({
         ...result.submission,
         language: state.lang,
         trigger_user_text: ctx?.trigger_user_text,
+        psid,
+        duplicatePhone,
       });
     } catch (e) {
       quality = {
@@ -239,6 +265,8 @@ export async function handleLeadCaptureTurn(
           sessionId,
           intent: result.submission.intent,
           verdict: quality.verdict,
+          score: quality.score,
+          hardFails: quality.hardFails,
           confidence: quality.confidence,
           is_real_quality: quality.verdict === "likely_real",
           is_moldova_phone: quality.is_moldova_phone,
@@ -311,6 +339,7 @@ export async function handleLeadCaptureTurn(
           trigger_reasons: JSON.stringify(ctx?.trigger_reasons ?? []),
           source: "messenger_chat",
           quality_verdict: quality.verdict,
+          quality_score: quality.score,
           quality_confidence: quality.confidence,
           quality_reasons: JSON.stringify(quality.reasons),
           quality_signals: JSON.stringify(quality.signals),

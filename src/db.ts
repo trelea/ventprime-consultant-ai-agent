@@ -97,6 +97,7 @@ export interface Database {
     trigger_reasons: string | null;
     source: string;
     quality_verdict: string;
+    quality_score: number;
     quality_confidence: number | null;
     quality_reasons: string | null;
     quality_signals: string | null;

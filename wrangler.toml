@@ -5,6 +5,12 @@ compatibility_flags = ["nodejs_compat"]
 
 [vars]
 NODE_ENV = "production"
+STYLE_DECISION_ENABLED = "true"
+STYLE_MAX_CHUNKS = "2"
+STYLE_SPLIT_MIN_CHARS = "320"
+STYLE_EMOJI_COOLDOWN_TURNS = "2"
+STYLE_HUMOR_COOLDOWN_TURNS = "3"
+STYLE_DECISION_TIMEOUT_MS = "8000"
 
 [observability.logs]
 enabled = true

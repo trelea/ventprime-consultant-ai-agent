@@ -10,6 +10,7 @@ import {
   regenerateWithoutUnpromptedKitchenHood,
   userMentionedKitchenHood,
   isKitchenHoodChunk,
+  normalizeDashes,
 } from "./prompts.js";
 import {
   normalizeContactLinks,
@@ -221,7 +222,9 @@ If you still need one missing detail to proceed with an active capture, end with
       language,
     );
   }
-  let safeReply = reply.replace(/<script[\s\S]*?<\/script>/gi, "");
+  let safeReply = normalizeDashes(
+    reply.replace(/<script[\s\S]*?<\/script>/gi, ""),
+  );
   if (safeReply && !/[.?!:]\s*$/.test(safeReply.trim())) {
     try {
       const cont = await chatComplete([

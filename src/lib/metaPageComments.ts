@@ -9,7 +9,11 @@
 import { db } from "../db.js";
 import { detectLanguageSmart } from "./prompts.js";
 import { errInfo } from "./utils.js";
-import { getOrCreateSession, appendMessage } from "./sessions.js";
+import {
+  getOrCreateSession,
+  appendMessage,
+  messengerSessionKey,
+} from "./sessions.js";
 import {
   fetchPostContext,
   sendPrivateReply,
@@ -161,6 +165,10 @@ export async function handlePageCommentEvent(
   const postId = event.postId;
   const fromId = event.from?.id;
   const commentText = event.message || "";
+  console.log("[Meta][PageComment] commenter id (compare with DM sender.id):", {
+    fromId,
+    fromName: event.from?.name,
+  });
 
   if (!commentId || !postId) {
     console.warn("[Meta][PageComment] skip: missing commentId/postId", {
@@ -300,7 +308,7 @@ export async function handlePageCommentEvent(
   if (!inserted) return;
 
   // 4b. Start/keep a chat session for this commenter (one per user across comments/posts).
-  const sessionKey = fromId ? String(fromId) : null;
+  const sessionKey = fromId ? messengerSessionKey(String(fromId)) : null;
   if (sessionKey) {
     try {
       await getOrCreateSession(sessionKey, event.from?.name);

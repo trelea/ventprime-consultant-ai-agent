@@ -1,6 +1,15 @@
 import { db } from "../db.js";
 import type { ChatMessage } from "../lib/chat.js";
 
+/**
+ * Canonical session key for a Messenger user. Used by BOTH the comment flow
+ * (page comment -> private DM) and the direct Messenger flow, so a single
+ * chat_sessions row represents one person across all entry points.
+ */
+export function messengerSessionKey(userId: string): string {
+  return `messenger:${String(userId).trim()}`;
+}
+
 export async function getOrCreateSession(
   sessionKey: string,
   customerName?: string | null,

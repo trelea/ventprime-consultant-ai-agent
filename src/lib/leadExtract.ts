@@ -1,4 +1,5 @@
 import { chatComplete, type ChatMessage } from "./chat.js";
+import { parseJsonObject } from "./jsonExtract.js";
 
 export type LeadField =
   | "full_name"
@@ -36,21 +37,9 @@ export function requiredFields(intent: ExtractIntent): LeadField[] {
 }
 
 function extractJson(text: string): Record<string, unknown> | null {
-  const cleaned = text
-    .replace(/```json\s*/gi, "")
-    .replace(/```\s*/g, "")
-    .trim();
-  const m = cleaned.match(/\{[\s\S]*\}/);
-  if (!m) return null;
-  try {
-    return JSON.parse(m[0]);
-  } catch {
-    try {
-      return JSON.parse(m[0].replace(/,\s*([}\]])/g, "$1"));
-    } catch {
-      return null;
-    }
-  }
+  const parsed = parseJsonObject(text);
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return null;
+  return parsed as Record<string, unknown>;
 }
 
 function cleanStr(v: unknown, max: number): string | undefined {
@@ -127,9 +116,36 @@ async function extractWithLlm(input: ExtractInput): Promise<ExtractedFields> {
       }),
     },
   ];
-  const raw = await chatComplete(messages);
-  const parsed = extractJson(raw);
-  if (!parsed || typeof parsed !== "object") throw new Error("bad json");
+  const raw = await chatComplete(messages, { temperature: 0, max_tokens: 300 });
+  let parsed = extractJson(raw);
+  if (!parsed || typeof parsed !== "object") {
+    console.error(
+      "[Lead] extraction bad json, raw slice:",
+      (raw || "").slice(0, 500),
+    );
+    // One corrective retry.
+    const retryMessages: ChatMessage[] = [
+      ...messages,
+      { role: "assistant", content: raw || "" },
+      {
+        role: "user",
+        content:
+          "Your previous output was not valid JSON. Return ONLY the JSON object with the exact shape, no prose, no markdown.",
+      },
+    ];
+    const raw2 = await chatComplete(retryMessages, {
+      temperature: 0,
+      max_tokens: 300,
+    });
+    parsed = extractJson(raw2);
+    if (!parsed || typeof parsed !== "object") {
+      console.error(
+        "[Lead] extraction retry bad json, raw slice:",
+        (raw2 || "").slice(0, 500),
+      );
+      throw new Error("bad json");
+    }
+  }
   return sanitize(parsed);
 }
 

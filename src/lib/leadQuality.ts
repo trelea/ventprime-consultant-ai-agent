@@ -1,6 +1,12 @@
 import { getChoice, getNoul } from "./decisions/answers.js";
 import { submitDecisions } from "./decisions/client.js";
 import type { DecisionAnswer, DecisionsRequest } from "./decisions/types.js";
+import {
+  validatePhone,
+  validateName,
+  validateAddress,
+  computeQualityScore,
+} from "./moldovaValidators.js";
 
 export type LeadQualityVerdict =
   | "likely_real"
@@ -18,8 +24,10 @@ export interface LeadQualitySignals {
 export interface LeadQualityResult {
   verdict: LeadQualityVerdict;
   confidence: number | null;
+  score: number;
   reasons: string[];
   signals: LeadQualitySignals;
+  hardFails: string[];
   is_moldova_phone: boolean;
   phone_normalized: string;
   raw: string | null;
@@ -56,22 +64,38 @@ export async function assessLeadQuality(input: {
   affected_rooms_count?: number;
   language?: string;
   trigger_user_text?: string;
+  psid?: string;
+  duplicatePhone?: boolean;
 }): Promise<LeadQualityResult> {
-  const { normalized, isMoldova } = normalizePhone(input.phone);
+  const phoneV = validatePhone(input.phone);
+  const nameV = validateName(input.full_name);
+  const addressV =
+    !input.address && input.intent === "installation_request"
+      ? { plausible: false, reasons: ["address_missing"], score: 0, localityMatched: false }
+      : validateAddress(input.address);
+  const normalized = phoneV.normalized;
+  const isMoldova = phoneV.isMoldova;
+
+  const isTestPsid =
+    !!input.psid &&
+    (input.psid === (process.env.LOCAL_TEST_PSID || "29257894463863561") ||
+      input.psid === "29257894463863561");
 
   const base: LeadQualityResult = {
     verdict: "unknown",
     confidence: null,
+    score: 0,
     reasons: [],
     signals: {
-      name_realistic: undefined,
-      phone_plausible_moldova: isMoldova,
-      address_plausible: undefined,
+      name_realistic: nameV.plausible,
+      phone_plausible_moldova: phoneV.prefixValid,
+      address_plausible: addressV.plausible,
       rooms_plausible:
         typeof input.affected_rooms_count === "number"
           ? input.affected_rooms_count >= 1 && input.affected_rooms_count <= 20
           : undefined,
     },
+    hardFails: [],
     is_moldova_phone: isMoldova,
     phone_normalized: normalized,
     raw: null,
@@ -86,18 +110,24 @@ export async function assessLeadQuality(input: {
       phone: input.phone,
       phone_normalized: normalized,
       is_moldova_phone_detected: isMoldova,
+      deterministic_phone_prefix_valid: phoneV.prefixValid,
+      deterministic_phone_reasons: phoneV.reasons,
+      deterministic_name_plausible: nameV.plausible,
+      deterministic_name_reasons: nameV.reasons,
+      deterministic_address_plausible: addressV.plausible,
+      deterministic_address_reasons: addressV.reasons,
       address: input.address ?? null,
       affected_rooms_count: input.affected_rooms_count ?? null,
       language: input.language ?? null,
       trigger_user_text: (input.trigger_user_text || "").slice(0, 300),
       context:
-        "VentPrime is a Moldova ventilation company. Evaluate medium strictness; do not block real users for minor formatting.",
+        "VentPrime is a Moldova ventilation company. Hard deterministic checks already ran (phone prefix, name dictionary, address locality). Use them as strong priors; do not override a deterministic fail with likely_real. Medium strictness; do not block real users for minor formatting.",
     },
     questions: {
       verdict: {
         type: "choice",
         instructions:
-          "Is this lead real, suspicious, or clearly fake/spam/test? Consider Moldova context, name plausibility, phone plausibility (+373 followed by 8 digits is most plausible; non-Moldova can be suspicious but not automatically fake), address plausibility for installation, and rooms count plausibility (1-20 normal). Use likely_fake only when clearly fake/test/gibberish.",
+          "Is this lead real, suspicious, or clearly fake/spam/test? Hard deterministic checks are provided (phone prefix, name dictionary, address locality). If any deterministic check failed, the verdict cannot be likely_real. Otherwise consider Moldova context, name plausibility, phone plausibility (+373 6x/7x mobile), address plausibility for installation, and rooms count plausibility (1-20 normal). Use likely_fake only when clearly fake/test/gibberish.",
         criteria: {
           likely_real:
             "Lead looks like a real person with plausible contact details.",
@@ -157,17 +187,19 @@ export async function assessLeadQuality(input: {
     }).slice(0, 4000);
 
     const verdict = getChoice(res.answers, "verdict");
+    let modelVerdict: "likely_real" | "suspicious" | "likely_fake" | undefined;
+    let modelVerdictProb: number | undefined;
     // Fail closed on main verdict: refusal/missing => unknown (already default).
     if (verdict) {
       const v = verdict.choice;
       if (v === "likely_real" || v === "suspicious" || v === "likely_fake") {
-        base.verdict = v;
+        modelVerdict = v;
       }
-      if (typeof verdict.confidence === "number") {
-        base.confidence = Math.max(0, Math.min(1, verdict.confidence));
-      } else if (verdict.probabilities && verdict.probabilities[v] != null) {
+      if (verdict.probabilities && verdict.probabilities[v] != null) {
         const p = Number(verdict.probabilities[v]);
-        if (Number.isFinite(p)) base.confidence = Math.max(0, Math.min(1, p));
+        if (Number.isFinite(p)) modelVerdictProb = Math.max(0, Math.min(1, p));
+      } else if (typeof verdict.confidence === "number") {
+        modelVerdictProb = Math.max(0, Math.min(1, verdict.confidence));
       }
       // Derive short reasons from probabilities/signals (no free-form prose from Decisions API).
       const probs = verdict.probabilities || {};
@@ -185,13 +217,51 @@ export async function assessLeadQuality(input: {
     const addressPlausible = boolFromNoul(res.answers, "address_plausible");
     const roomsPlausible = boolFromNoul(res.answers, "rooms_plausible");
 
-    base.signals = {
-      name_realistic: nameRealistic ?? base.signals.name_realistic,
-      phone_plausible_moldova:
-        phonePlausible ?? base.signals.phone_plausible_moldova,
-      address_plausible: addressPlausible ?? base.signals.address_plausible,
-      rooms_plausible: roomsPlausible ?? base.signals.rooms_plausible,
+    const modelSignals: LeadQualitySignals = {
+      name_realistic: nameRealistic,
+      phone_plausible_moldova: phonePlausible,
+      address_plausible: addressPlausible,
+      rooms_plausible: roomsPlausible,
     };
+
+    // Composite score: deterministic dominates, model only blends within caps.
+    const computed = computeQualityScore({
+      phoneValidation: phoneV,
+      nameValidation: nameV,
+      addressValidation: addressV,
+      roomsCount: input.affected_rooms_count,
+      modelSignals,
+      modelVerdict,
+      modelVerdictProb,
+      duplicatePhone: input.duplicatePhone,
+      isTestPsid,
+    });
+    base.score = computed.score;
+    base.hardFails = computed.hardFails;
+    base.reasons = Array.from(new Set([...base.reasons, ...computed.reasons]));
+    base.signals = {
+      name_realistic: computed.signals.name_realistic,
+      phone_plausible_moldova: computed.signals.phone_plausible_moldova,
+      address_plausible: computed.signals.address_plausible,
+      rooms_plausible: computed.signals.rooms_plausible,
+    };
+
+    // Verdict derived from score + model, with deterministic caps.
+    let finalVerdict: LeadQualityVerdict;
+    if (computed.hardFails.length > 0 || computed.score < 40) {
+      finalVerdict = "likely_fake";
+    } else if (computed.score >= 70 && modelVerdict !== "likely_fake") {
+      finalVerdict = "likely_real";
+    } else if (computed.score >= 40) {
+      finalVerdict = "suspicious";
+    } else {
+      finalVerdict = "unknown";
+    }
+    // Model said likely_fake → respect it.
+    if (modelVerdict === "likely_fake") finalVerdict = "likely_fake";
+
+    base.verdict = finalVerdict;
+    base.confidence = modelVerdictProb ?? null;
 
     // Add compact signal reasons for observability.
     for (const [k, v] of Object.entries(base.signals)) {
@@ -202,6 +272,23 @@ export async function assessLeadQuality(input: {
   } catch (e) {
     base.reasons.push("decisions_api_error");
     base.raw = e instanceof Error ? e.message : String(e);
+    // Deterministic fallback scoring (no model).
+    const computed = computeQualityScore({
+      phoneValidation: phoneV,
+      nameValidation: nameV,
+      addressValidation: addressV,
+      roomsCount: input.affected_rooms_count,
+      duplicatePhone: input.duplicatePhone,
+      isTestPsid,
+    });
+    base.score = computed.score;
+    base.hardFails = computed.hardFails;
+    base.reasons = Array.from(new Set([...base.reasons, ...computed.reasons]));
+    base.signals = computed.signals;
+    if (computed.hardFails.length > 0 || computed.score < 40)
+      base.verdict = "likely_fake";
+    else if (computed.score >= 70) base.verdict = "likely_real";
+    else base.verdict = "suspicious";
     return base;
   }
 }

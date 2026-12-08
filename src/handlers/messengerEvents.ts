@@ -13,7 +13,11 @@ import {
   promptForStep,
   type LeadIntent,
 } from "../lib/lead.js";
-import { getSessionCustomerName } from "../lib/sessions.js";
+import {
+  getSessionCustomerName,
+  loadThread,
+  messengerSessionKey,
+} from "../lib/sessions.js";
 import {
   msgBuffers,
   processedMids,
@@ -74,7 +78,7 @@ export async function handleMessengerEvent(ev: MessengerEvent): Promise<void> {
             ? "consultation"
             : null;
       if (intent) {
-        const sessionId = `messenger:${psid}`;
+        const sessionId = messengerSessionKey(psid);
         const lang = (await detectLanguageSmart(
           ev.message?.text?.trim() || "ro",
         ).catch(() => "ro")) as "ro" | "ru" | "en";
@@ -91,7 +95,12 @@ export async function handleMessengerEvent(ev: MessengerEvent): Promise<void> {
               lang,
             }),
         );
-        const started = startLeadCapture(intent, lang, customerName);
+        const thread = await loadThread(sessionId, 14).catch(() => []);
+        const seedMessages = thread
+          .filter((m: any) => m?.role === "user")
+          .map((m: any) => String(m?.content ?? ""))
+          .slice(-6);
+        const started = startLeadCapture(intent, lang, customerName, seedMessages);
         leadCaptures.set(sessionId, started.state);
         const prompt = promptForStep(started.state);
         if (prompt.quickReplies?.length) {
@@ -148,7 +157,7 @@ export async function handleMessengerEvent(ev: MessengerEvent): Promise<void> {
       return;
     }
 
-    const sessionId = `messenger:${psid}`;
+    const sessionId = messengerSessionKey(psid);
 
     // In-chat lead capture (one-shot data collection): only "cancel" is
     // handled instantly here. All data messages go through the same 5-8s

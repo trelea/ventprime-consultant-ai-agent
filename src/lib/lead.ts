@@ -6,6 +6,11 @@ import {
   type LeadField,
 } from "./leadExtract.js";
 import {
+  validatePhone,
+  validateName,
+  validateAddress,
+} from "./moldovaValidators.js";
+import {
   extractPreferredInstallSchedule,
   formatScheduleForHuman,
   buildScheduleAskMessage,
@@ -177,6 +182,8 @@ export interface LeadCaptureState {
   };
   /** Every message the customer sent during this capture (used for extraction). */
   rawMessages: string[];
+  /** Per-field re-ask attempt counter for deterministic validation. */
+  fieldAttempts?: Partial<Record<LeadField, number>>;
   /** Messages that may contain schedule preference (accumulated across turns). */
   scheduleRawMessages: string[];
   startedAt: number;
@@ -336,6 +343,7 @@ export function startLeadCapture(
   intent: LeadIntent,
   lang: string,
   existingName?: string | null,
+  seedMessages?: string[] | null,
 ): { state: LeadCaptureState; prompt: LeadCaptureResult } {
   const l = normLang(lang);
   const state: LeadCaptureState = {
@@ -344,12 +352,22 @@ export function startLeadCapture(
     lang: l,
     data: {},
     rawMessages: [],
+    fieldAttempts: {},
     scheduleRawMessages: [],
     startedAt: Date.now(),
     updatedAt: Date.now(),
   };
   if (existingName && intent !== "unknown") {
     state.data.full_name = existingName.trim().slice(0, 120);
+  }
+  // Seed with recent user messages from the conversation so facts already
+  // stated (rooms, address, phone) are not re-asked.
+  if (seedMessages && seedMessages.length) {
+    const cleaned = seedMessages
+      .map((m) => (m || "").trim().replace(/\s+/g, " ").slice(0, 2000))
+      .filter((m) => m.length > 0)
+      .slice(-8);
+    state.rawMessages = cleaned;
   }
   return { state, prompt: promptForStep(state) };
 }
@@ -430,7 +448,7 @@ function fieldListMessage(l: "ro" | "ru" | "en", fields: LeadField[]): string {
   return `${intro}\n\n${numbered}\n\n${outro}`;
 }
 
-function missingReply(
+export function missingReply(
   l: "ro" | "ru" | "en",
   missing: LeadField[],
   invalid: LeadField[],
@@ -640,18 +658,52 @@ export async function applyLeadCaptureInput(
 
   if (fields.full_name) {
     const name = fields.full_name.trim().replace(/\s+/g, " ");
-    if (name.length >= 2 && name.length <= 120) state.data.full_name = name;
-    else if (!state.data.full_name) invalid.push("full_name");
+    if (name.length >= 2 && name.length <= 120) {
+      const nv = validateName(name);
+      const attempts = state.fieldAttempts?.full_name ?? 0;
+      if (nv.plausible || attempts >= 2) {
+        state.data.full_name = name;
+      } else {
+        if (!state.data.full_name) invalid.push("full_name");
+        state.fieldAttempts = {
+          ...(state.fieldAttempts || {}),
+          full_name: attempts + 1,
+        };
+      }
+    } else if (!state.data.full_name) invalid.push("full_name");
   }
   if (fields.phone) {
     const norm = fields.phone.replace(/[\s\-().]/g, "");
-    if (/^\+?[0-9]{7,15}$/.test(norm)) state.data.phone = norm;
-    else if (!state.data.phone) invalid.push("phone");
+    if (/^\+?[0-9]{7,15}$/.test(norm)) {
+      const pv = validatePhone(norm);
+      const attempts = state.fieldAttempts?.phone ?? 0;
+      if (pv.prefixValid || pv.isMoldova === false || attempts >= 2) {
+        // Accept foreign-format numbers (diaspora) and after 2 attempts.
+        state.data.phone = norm;
+      } else {
+        if (!state.data.phone) invalid.push("phone");
+        state.fieldAttempts = {
+          ...(state.fieldAttempts || {}),
+          phone: attempts + 1,
+        };
+      }
+    } else if (!state.data.phone) invalid.push("phone");
   }
   if (fields.location_address && intent === "installation_request") {
     const a = fields.location_address.trim().replace(/\s+/g, " ");
-    if (a.length >= 5 && a.length <= 240) state.data.location_address = a;
-    else if (!state.data.location_address) invalid.push("location_address");
+    if (a.length >= 5 && a.length <= 240) {
+      const av = validateAddress(a);
+      const attempts = state.fieldAttempts?.location_address ?? 0;
+      if (av.plausible || attempts >= 2) {
+        state.data.location_address = a;
+      } else {
+        if (!state.data.location_address) invalid.push("location_address");
+        state.fieldAttempts = {
+          ...(state.fieldAttempts || {}),
+          location_address: attempts + 1,
+        };
+      }
+    } else if (!state.data.location_address) invalid.push("location_address");
   }
   if (typeof fields.affected_rooms_count === "number") {
     const n = fields.affected_rooms_count;
@@ -751,9 +803,24 @@ export async function applyLeadCaptureInput(
   }
 
   const required = requiredFields(intent);
-  const missing = required.filter(
-    (f) => !state.data[f] && !invalid.includes(f),
-  );
+
+  // Track re-ask attempts per missing field so a stubborn/unclear value does
+  // not loop forever: after MAX_ATTEMPTS we stop requiring that field and let
+  // the lead complete (marked suspicious by the quality score later).
+  const MAX_ATTEMPTS = 2;
+  for (const f of required) {
+    if (!state.data[f]) {
+      const attempts = state.fieldAttempts?.[f] ?? 0;
+      state.fieldAttempts = { ...(state.fieldAttempts || {}), [f]: attempts + 1 };
+    }
+  }
+  const missing = required.filter((f) => {
+    if (state.data[f]) return false;
+    if (invalid.includes(f)) return false;
+    const attempts = state.fieldAttempts?.[f] ?? 0;
+    if (attempts > MAX_ATTEMPTS) return false;
+    return true;
+  });
 
   if (!missing.length && !invalid.length) {
     const done = complete(state);

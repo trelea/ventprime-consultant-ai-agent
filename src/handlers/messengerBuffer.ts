@@ -12,7 +12,15 @@ import {
   regenerateWithoutUnpromptedKitchenHood,
   userMentionedKitchenHood,
   isKitchenHoodChunk,
+  normalizeDashes,
 } from "../lib/prompts.js";
+import { chunkReply } from "../lib/messageChunking.js";
+import {
+  decideMessageStyle,
+  isStyleDecisionEnabled,
+  styleMaxChunks,
+  styleSplitMinChars,
+} from "../lib/messageStyleDecision.js";
 import {
   normalizeContactLinks,
   hasContactHint,
@@ -58,6 +66,7 @@ import {
   appendMessage,
   getOrCreateSession,
   getSessionCustomerName,
+  messengerSessionKey,
 } from "../lib/sessions.js";
 import {
   leadCaptures,
@@ -118,7 +127,7 @@ export async function processMessengerBuffer(psid: string): Promise<void> {
       return;
     }
 
-    const sessionId = `messenger:${psid}`;
+    const sessionId = messengerSessionKey(psid);
 
     // In-chat lead capture: one-shot data collection. The customer may send
     // ALL requested data in one message or across several; the debounce above
@@ -371,6 +380,9 @@ export async function processMessengerBuffer(psid: string): Promise<void> {
     const customerName = await getSessionCustomerName(sessionId);
 
     let safeReply: string;
+    let styleDecisionResult: Awaited<
+      ReturnType<typeof decideMessageStyle>
+    > | null = null;
     let approvedMedia: Array<{
       group_id: number;
       title: string;
@@ -748,6 +760,19 @@ export async function processMessengerBuffer(psid: string): Promise<void> {
           ? `\n\n<session_facts>\nA lead capture is in progress, but the user is asking a question now. Answer the question first and naturally. Do NOT repeat the data-request list. Do NOT ask again for data already provided. If you still need one missing detail to proceed, end with exactly one clear question about that single detail.\n</session_facts>`
           : "";
 
+      // Deterministic pre-decision for light humor (no API call). The LLM is
+      // told whether a very light, polite joke/colloquialism is allowed here.
+      const humorAllowed =
+        !activeCapture &&
+        !leadSubmitted &&
+        !lateContactComplaint &&
+        !(approvedMedia.length > 0) &&
+        cleaned.length <= 90 &&
+        !/pret|preț|cost|price|сколько|стоит|цен|instal|montaj|contact|telefon|phone|adres|nume|name/i.test(
+          cleaned,
+        );
+      const styleHint = `\\n\\n<style_hint>\\nTone: polite Moldovan consultant. ${humorAllowed ? "A very light, polite touch of humor or colloquialism is allowed here (greeting/small talk only)." : "No humor; stay calm and professional."} Do NOT add emojis yourself. Keep it short and human.\\n</style_hint>`;
+
       const systemContent = [
         {
           type: "text" as const,
@@ -756,7 +781,7 @@ export async function processMessengerBuffer(psid: string): Promise<void> {
         },
         {
           type: "text" as const,
-          text: `<context>\n${context}\n</context>${customerLine ? `\n\n${customerLine}` : ""}${mediaContext}${mediaIntentContext}${sessionFacts}`,
+          text: `<context>\n${context}\n</context>${customerLine ? `\n\n${customerLine}` : ""}${mediaContext}${mediaIntentContext}${sessionFacts}${styleHint}`,
         },
       ];
 
@@ -782,7 +807,9 @@ export async function processMessengerBuffer(psid: string): Promise<void> {
           language,
         );
       }
-      safeReply = reply.replace(/<script[\s\S]*?<\/script>/gi, "");
+      safeReply = normalizeDashes(
+        reply.replace(/<script[\s\S]*?<\/script>/gi, ""),
+      );
       if (safeReply && !/[.?!:]\s*$/.test(safeReply.trim())) {
         try {
           const cont = await chatComplete([
@@ -799,6 +826,33 @@ export async function processMessengerBuffer(psid: string): Promise<void> {
       if (!isValidReply(safeReply, language)) {
         const fbLang = language === "ru" ? "ru" : "ro";
         safeReply = fallbackMessage(fbLang);
+      }
+
+      // Style decision (emoji + split) using the final reply. Fail-closed.
+      if (isStyleDecisionEnabled()) {
+        try {
+          const recentAssistantTexts = thread
+            .filter((m: any) => m?.role === "assistant")
+            .map((m: any) => String(m?.content ?? ""))
+            .slice(-4);
+          const hasContactOrPrice =
+            hasContactHint(safeReply) ||
+            /lei|€|\$|preț|pret|цен|price|~\s*\d/.test(safeReply);
+          styleDecisionResult = await decideMessageStyle({
+            language,
+            userText: cleaned,
+            assistantReply: safeReply,
+            recentAssistantTexts,
+            leadCaptureActive: Boolean(activeCapture),
+            leadSubmitted,
+            lateContactComplaint,
+            hasContactOrPrice,
+          });
+          console.log("[StyleDecision]", JSON.stringify(styleDecisionResult));
+        } catch (e) {
+          console.error("[StyleDecision] failed:", e);
+          styleDecisionResult = null;
+        }
       }
     } catch (err) {
       console.error(
@@ -939,7 +993,16 @@ export async function processMessengerBuffer(psid: string): Promise<void> {
           language,
         });
 
-        const started = startLeadCapture(lead.intent, language, customerName);
+        const seedMessages = thread
+          .filter((m: any) => m?.role === "user")
+          .map((m: any) => String(m?.content ?? ""))
+          .slice(-6);
+        const started = startLeadCapture(
+          lead.intent,
+          language,
+          customerName,
+          seedMessages,
+        );
         leadCaptures.set(sessionId, started.state);
         const prompt = promptForStep(started.state);
         await appendMessage(
@@ -993,10 +1056,15 @@ export async function processMessengerBuffer(psid: string): Promise<void> {
             : lead.intent !== "unknown"
               ? lead.intent
               : "unknown";
+        const seedMessages2 = thread
+          .filter((m: any) => m?.role === "user")
+          .map((m: any) => String(m?.content ?? ""))
+          .slice(-6);
         const started = startLeadCapture(
           recoveryIntent,
           language,
           customerName,
+          seedMessages2,
         );
         leadCaptures.set(sessionId, started.state);
         leadContexts.set(sessionId, {
@@ -1073,10 +1141,15 @@ export async function processMessengerBuffer(psid: string): Promise<void> {
         if (prematureCommitment) {
           const recoveryIntent: LeadIntent =
             lead.intent !== "unknown" ? lead.intent : "unknown";
+          const seedMessages3 = thread
+            .filter((m: any) => m?.role === "user")
+            .map((m: any) => String(m?.content ?? ""))
+            .slice(-6);
           const started = startLeadCapture(
             recoveryIntent,
             language,
             customerName,
+            seedMessages3,
           );
           leadCaptures.set(sessionId, started.state);
           leadContexts.set(sessionId, {
@@ -1149,10 +1222,71 @@ export async function processMessengerBuffer(psid: string): Promise<void> {
           outgoingReply,
           process.env.CHAT_MODEL || null,
         );
-        await sendTextMessage(psid, outgoingReply);
+
+        // Apply style: emoji (at most one, on last chunk) + optional split into
+        // up to STYLE_MAX_CHUNKS short messages for a more human feel.
+        // Pseudo-random but reproducible per conversation+message, so logs are
+        // stable while the customer sees natural variation ("puțin random").
+        const seedStr = `${sessionId}|${cleaned}`;
+        let seedHash = 2166136261 >>> 0;
+        for (let i = 0; i < seedStr.length; i++) {
+          seedHash = (seedHash ^ seedStr.charCodeAt(i)) >>> 0;
+          seedHash = Math.imul(seedHash, 16777619) >>> 0;
+        }
+        seedHash = (seedHash ^ (seedHash >>> 16)) >>> 0;
+        seedHash = Math.imul(seedHash, 0x85ebca6b) >>> 0;
+        seedHash = (seedHash ^ (seedHash >>> 13)) >>> 0;
+        seedHash = Math.imul(seedHash, 0xc2b2ae35) >>> 0;
+        seedHash = (seedHash ^ (seedHash >>> 16)) >>> 0;
+        const seedRand = (seedHash % 1000) / 1000;
+
+        const splitP = styleDecisionResult?.split_p ?? 0;
+        const allowSplit = Boolean(
+          styleDecisionResult &&
+          styleDecisionResult.split_count === 2 &&
+          splitP >= seedRand &&
+          outgoingReply.length >= styleSplitMinChars(),
+        );
+        const chunks = allowSplit
+          ? chunkReply(outgoingReply, {
+              maxChunks: styleMaxChunks(),
+              minChars: styleSplitMinChars(),
+              seed: seedStr,
+            })
+          : [outgoingReply];
+        console.log(
+          "[StyleDecision] split",
+          JSON.stringify({
+            psid: maskPsid(psid),
+            sessionId,
+            split_p: splitP,
+            seed_rand: Number(seedRand.toFixed(3)),
+            allow_split: allowSplit,
+            chunks: chunks.length,
+            reply_len: outgoingReply.length,
+          }),
+        );
+        if (styleDecisionResult?.use_emoji && styleDecisionResult.emoji) {
+          const lastIdx = chunks.length - 1;
+          const e = styleDecisionResult.emoji;
+          chunks[lastIdx] = `${chunks[lastIdx].trim()} ${e}`.trim();
+        }
+
+        // Send chunks sequentially with a small humanized delay.
+        for (let i = 0; i < chunks.length; i++) {
+          if (i > 0) {
+            void sendTypingOn(psid);
+            await new Promise((r) =>
+              setTimeout(r, 700 + Math.floor(Math.random() * 700)),
+            );
+          }
+          await sendTextMessage(psid, chunks[i]);
+        }
         console.log("[Messenger] primary text reply sent", {
           psid: maskPsid(psid),
           sessionId,
+          chunks: chunks.length,
+          emoji: styleDecisionResult?.emoji || "",
         });
 
         const shouldSendMedia = approvedMedia.length > 0;
