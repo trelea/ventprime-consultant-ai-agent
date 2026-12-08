@@ -2,7 +2,11 @@ import { db } from "../db.js";
 import { embedText } from "./embeddings.js";
 import { chatComplete, type ChatMessage } from "./chat.js";
 import { retrieveTopK } from "../retrieval.js";
-import { buildSystemRules } from "./prompts.js";
+import {
+  buildSystemRules,
+  asksAboutWindowType,
+  regenerateWithoutWindowTypeQuestion,
+} from "./prompts.js";
 import {
   normalizeContactLinks,
   isValidReply,
@@ -183,7 +187,10 @@ If you still need one missing detail to proceed with an active capture, end with
     ...thread.slice(-14),
     { role: "user", content: `<user_input>\n${cleaned}\n</user_input>` },
   ];
-  const reply = await chatComplete(messages);
+  let reply = await chatComplete(messages);
+  if (asksAboutWindowType(reply)) {
+    reply = await regenerateWithoutWindowTypeQuestion(messages, reply);
+  }
   let safeReply = reply.replace(/<script[\s\S]*?<\/script>/gi, "");
   if (safeReply && !/[.?!:]\s*$/.test(safeReply.trim())) {
     try {

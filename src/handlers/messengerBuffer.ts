@@ -3,7 +3,12 @@ import { errInfo } from "../lib/utils.js";
 import { embedText } from "../lib/embeddings.js";
 import { chatComplete, type ChatMessage } from "../lib/chat.js";
 import { retrieveTopK } from "../retrieval.js";
-import { buildSystemRules, detectLanguageSmart } from "../lib/prompts.js";
+import {
+  buildSystemRules,
+  detectLanguageSmart,
+  asksAboutWindowType,
+  regenerateWithoutWindowTypeQuestion,
+} from "../lib/prompts.js";
 import {
   normalizeContactLinks,
   hasContactHint,
@@ -742,7 +747,10 @@ export async function processMessengerBuffer(psid: string): Promise<void> {
         ...thread.slice(-14),
         { role: "user", content: `<user_input>\n${cleaned}\n</user_input>` },
       ];
-      const reply = await chatComplete(messages);
+      let reply = await chatComplete(messages);
+      if (asksAboutWindowType(reply)) {
+        reply = await regenerateWithoutWindowTypeQuestion(messages, reply);
+      }
       safeReply = reply.replace(/<script[\s\S]*?<\/script>/gi, "");
       if (safeReply && !/[.?!:]\s*$/.test(safeReply.trim())) {
         try {

@@ -1,4 +1,8 @@
 import { chatComplete, type ChatMessage } from "./chat.js";
+import {
+  asksAboutWindowType,
+  regenerateWithoutWindowTypeQuestion,
+} from "./prompts.js";
 
 export type CommentReplyLang = "ro" | "ru" | "en";
 
@@ -69,7 +73,7 @@ Rules:
 - Greet them by name if known.
 - Be positive: confirm the product is effective (fresh air, humidity/condensation control) — never sound doubtful or hedging.
 - Be transparent about price upfront: standard price starts from 1500 lei/valve (about 3000 lei/room).
-- Include ONE simple follow-up question for an exact quote (window type / room) in the same sentence.
+- Include ONE simple follow-up question for an exact quote in the same sentence, about the rooms: in how many rooms there are humidity/condensation/mold problems and in which rooms they would like the system installed (e.g. RO: "În câte camere aveți probleme cu umiditatea, condensul sau mucegaiul și în ce camere doriți să instalați sistemul de ventilație?"). NEVER ask about the type/material of the customer's windows (PVC/wood/aluminium) — window type does not affect installation of our wall-mounted valves.
 - If more details are needed, frame it as giving an exact quote, not as uncertainty.
 - Do NOT invite them to chat (they are already in private chat).
 - Do NOT reveal you are AI/bot. Speak as VentPrime ("we").
@@ -96,7 +100,10 @@ Write the short private intro message now.`;
     { role: "user", content: userContent },
   ];
 
-  const reply = await chatComplete(messages);
+  let reply = await chatComplete(messages);
+  if (asksAboutWindowType(reply)) {
+    reply = await regenerateWithoutWindowTypeQuestion(messages, reply);
+  }
   // trim and cap length
   let out = (reply || "").trim();
   if (out.length > 400) out = out.slice(0, 397).trim() + "...";

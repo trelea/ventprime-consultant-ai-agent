@@ -13,6 +13,8 @@ export interface ExtractedFields {
   phone?: string;
   location_address?: string;
   affected_rooms_count?: number;
+  /** Optional: rooms where the customer wants the system installed, as written. */
+  installation_rooms?: string;
 }
 
 export interface ExtractResult {
@@ -63,6 +65,7 @@ function sanitize(input: {
   location_address?: unknown;
   address?: unknown;
   affected_rooms_count?: unknown;
+  installation_rooms?: unknown;
 }): ExtractedFields {
   const out: ExtractedFields = {};
   const name = cleanStr(input.full_name, 120);
@@ -79,6 +82,8 @@ function sanitize(input: {
     const digits = roomsRaw.match(/\d+/)?.[0];
     if (digits) out.affected_rooms_count = Number(digits);
   }
+  const installRooms = cleanStr(input.installation_rooms, 240);
+  if (installRooms) out.installation_rooms = installRooms;
   return out;
 }
 
@@ -87,7 +92,8 @@ function hasAny(fields: ExtractedFields): boolean {
     Boolean(fields.full_name) ||
     Boolean(fields.phone) ||
     Boolean(fields.location_address) ||
-    typeof fields.affected_rooms_count === "number"
+    typeof fields.affected_rooms_count === "number" ||
+    Boolean(fields.installation_rooms)
   );
 }
 
@@ -95,13 +101,15 @@ const SYSTEM = `You extract lead contact details from a customer chat for VentPr
 The customer may send ALL details in ONE message, or spread them across SEVERAL messages. All their messages are concatenated below.
 Language can be Romanian (incl. Latin transcription), Russian, or English.
 Return ONLY valid JSON, no markdown, no commentary, with this exact shape:
-{"full_name":null,"phone":null,"location_address":null,"affected_rooms_count":null}
+{"full_name":null,"phone":null,"location_address":null,"affected_rooms_count":null,"installation_rooms":null}
 
 Field rules:
 - full_name: the customer's own first and last name as they wrote it. null if not given.
 - phone: the phone number as typed (digits, optional leading +). null if not given. Never invent.
 - location_address: for installation_request, the full location+address combined in ONE field (locality/city + street/address as the customer wrote it). Use ONLY when intent is "installation_request", otherwise null. null if not given.
 - affected_rooms_count: integer between 1 and 50 = how many rooms have humidity/condensation/mold problems. For consultation intent this is usually not required; only extract if clearly stated. null if not stated.
+- installation_rooms: which rooms the customer wants the ventilation system installed in, as they wrote it (e.g. "dormitor și living", "bedroom and kitchen", "в спальне и гостиной"). Extract only if clearly stated in connection with installing/wanting the system; do not confuse rooms mentioned only as having a problem. Optional, never required. null if not stated.
+- Never extract the customer's window type/material — it is not a lead field and must be ignored.
 - Extract only facts the customer explicitly stated. Never guess, never fill from earlier conversations not shown here.
 - Ignore greetings, questions about price/technology, thanks, and opinions.
 - A field given in an earlier message stays valid: if a value is present in the input, extract it again.`;
@@ -144,6 +152,23 @@ function extractWithRegex(input: ExtractInput): ExtractedFields {
   if (rooms) {
     const n = Number(rooms[1]);
     if (Number.isInteger(n) && n >= 1 && n <= 50) out.affected_rooms_count = n;
+  }
+
+  // Installation rooms (optional, conservative): a segment tied to an
+  // install verb that also names a known room. Problems-only mentions
+  // ("probleme în dormitor") must not be captured as installation rooms.
+  const roomNoun =
+    /(dormitor|camera copil|bucătăr|bucatar|baie|livingroom|living|sufragerie|hol|balcon|bedroom|kitchen|bathroom|children'?s room|living room|hallway|спальн|кухн|ванн|гостин|детск)/i;
+  const installRoomsMatch =
+    text.match(
+      /(?:camere?[^\n.;]{0,40}instalare\s*[:\-–]\s*)([^\n.;]{3,120})/i,
+    )?.[1] ||
+    text.match(
+      /(?:instala(?:ți|ti|re|m|a)|monta(?:ți|ti|re|m|a)|dori(?:ți|ti) să instala(?:ți|ti)|vreau instalarea|instalăm în|instalez în|устанавливать|установить в|хотим установить|want to install|install in|installation in|install)\s*(?:în|in|в|to)?\s*([^\n.;]{3,120})/i,
+    )?.[1];
+  if (installRoomsMatch) {
+    const segment = installRoomsMatch.replace(/\s+/g, " ").trim();
+    if (roomNoun.test(segment)) out.installation_rooms = segment.slice(0, 240);
   }
 
   if (input.intent === "installation_request") {

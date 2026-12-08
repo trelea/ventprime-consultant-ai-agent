@@ -53,6 +53,7 @@ export async function handleLeadCaptureTurn(
     phone: state.data.phone,
     location_address: state.data.location_address,
     affected_rooms_count: state.data.affected_rooms_count,
+    installation_rooms: state.data.installation_rooms,
     step: state.step,
     intent: state.intent,
   };
@@ -66,6 +67,7 @@ export async function handleLeadCaptureTurn(
     state.data.phone !== before.phone ||
     state.data.location_address !== before.location_address ||
     state.data.affected_rooms_count !== before.affected_rooms_count ||
+    state.data.installation_rooms !== before.installation_rooms ||
     state.step !== before.step ||
     state.intent !== before.intent;
   const hasNewInvalid = (result.invalidFields?.length ?? 0) > 0;
@@ -102,6 +104,8 @@ export async function handleLeadCaptureTurn(
       captured.push(`address=${state.data.location_address}`);
     if (typeof state.data.affected_rooms_count === "number")
       captured.push(`affected_rooms_count=${state.data.affected_rooms_count}`);
+    if (state.data.installation_rooms)
+      captured.push(`installation_rooms=${state.data.installation_rooms}`);
     const missing = result.missing ?? [];
     const extraFacts = [
       "Lead capture is in progress in this conversation.",
@@ -267,6 +271,7 @@ export async function handleLeadCaptureTurn(
         is_moldova_phone: quality.is_moldova_phone,
         address: result.submission.location_address ?? null,
         affected_rooms_count: result.submission.affected_rooms_count ?? null,
+        installation_rooms: result.submission.installation_rooms ?? null,
         trigger_user_text: ctx?.trigger_user_text ?? null,
         trigger_reasons: ctx?.trigger_reasons ?? [],
         source: "messenger_chat",

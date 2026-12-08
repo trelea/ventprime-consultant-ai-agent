@@ -168,6 +168,8 @@ export interface LeadCaptureState {
     phone?: string;
     location_address?: string;
     affected_rooms_count?: number;
+    /** Optional, opportunistic: rooms where the customer wants the system installed (as written). Never required to complete a lead. */
+    installation_rooms?: string;
     preferred_install_date?: string;
     preferred_install_weekday?: string;
     preferred_install_time?: string;
@@ -201,6 +203,7 @@ export interface LeadCaptureResult {
     phone: string;
     location_address?: string;
     affected_rooms_count?: number;
+    installation_rooms?: string;
     preferred_install_date?: string | null;
     preferred_install_weekday?: string | null;
     preferred_install_time?: string | null;
@@ -395,10 +398,10 @@ function fieldListMessage(l: "ro" | "ru" | "en", fields: LeadField[]): string {
     }
     if (f === "affected_rooms_count") {
       return l === "ru"
-        ? "Понял. В скольких комнатах есть проблема?"
+        ? "Понял. Во скольких комнатах у вас есть проблемы с влажностью, конденсатом или плесенью?"
         : l === "en"
-          ? "Got it. How many rooms are affected?"
-          : "Am înțeles. În câte camere este problema?";
+          ? "Got it. In how many rooms do you have problems with humidity, condensation or mold?"
+          : "Am înțeles. În câte camere aveți probleme cu umiditatea, condensul sau mucegaiul?";
     }
     if (f === "location_address") {
       return l === "ru"
@@ -657,6 +660,13 @@ export async function applyLeadCaptureInput(
     else if (typeof state.data.affected_rooms_count !== "number")
       invalid.push("affected_rooms_count");
   }
+  // Optional: rooms where the system should be installed, if stated.
+  // Never blocks lead completion and never marks the lead invalid.
+  if (fields.installation_rooms) {
+    const rooms = fields.installation_rooms.trim().replace(/\s+/g, " ");
+    if (rooms.length >= 2 && rooms.length <= 240)
+      state.data.installation_rooms = rooms;
+  }
 
   // Installation-only: capture preferred date/time (optional, but validated when present).
   let scheduleResult: ScheduleExtractResult | undefined;
@@ -845,6 +855,9 @@ function complete(state: LeadCaptureState): LeadCaptureResult {
     full_name: state.data.full_name || "",
     phone: state.data.phone || "",
     affected_rooms_count: state.data.affected_rooms_count || 0,
+    ...(state.data.installation_rooms
+      ? { installation_rooms: state.data.installation_rooms }
+      : {}),
     ...(intent === "installation_request"
       ? {
           location_address: state.data.location_address || "",
