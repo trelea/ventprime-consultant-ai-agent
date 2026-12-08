@@ -6,6 +6,10 @@ import {
   buildSystemRules,
   asksAboutWindowType,
   regenerateWithoutWindowTypeQuestion,
+  introducesUnpromptedKitchenHood,
+  regenerateWithoutUnpromptedKitchenHood,
+  userMentionedKitchenHood,
+  isKitchenHoodChunk,
 } from "./prompts.js";
 import {
   normalizeContactLinks,
@@ -86,6 +90,19 @@ export async function generateLeadAwareReply(params: {
       }
     }
   }
+  const hoodUserTextLR = [
+    cleaned,
+    ...thread
+      .filter((m: any) => m?.role === "user")
+      .map((m: any) => String(m?.content ?? "")),
+  ].join(" ");
+  if (!userMentionedKitchenHood(hoodUserTextLR)) {
+    for (let i = pool.length - 1; i >= 0; i--) {
+      if (isKitchenHoodChunk(pool[i].content)) pool.splice(i, 1);
+    }
+  }
+  if (pool.length === 0) pool.push(...candidates);
+
   const reranked = await rerank(
     cleaned,
     pool.map((c) => c.content),
@@ -190,6 +207,19 @@ If you still need one missing detail to proceed with an active capture, end with
   let reply = await chatComplete(messages);
   if (asksAboutWindowType(reply)) {
     reply = await regenerateWithoutWindowTypeQuestion(messages, reply);
+  }
+  const hoodUserTextGuardLR = [
+    cleaned,
+    ...thread
+      .filter((m: any) => m?.role === "user")
+      .map((m: any) => String(m?.content ?? "")),
+  ].join(" ");
+  if (introducesUnpromptedKitchenHood(reply, hoodUserTextGuardLR)) {
+    reply = await regenerateWithoutUnpromptedKitchenHood(
+      messages,
+      reply,
+      language,
+    );
   }
   let safeReply = reply.replace(/<script[\s\S]*?<\/script>/gi, "");
   if (safeReply && !/[.?!:]\s*$/.test(safeReply.trim())) {

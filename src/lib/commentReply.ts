@@ -2,6 +2,8 @@ import { chatComplete, type ChatMessage } from "./chat.js";
 import {
   asksAboutWindowType,
   regenerateWithoutWindowTypeQuestion,
+  introducesUnpromptedKitchenHood,
+  regenerateWithoutUnpromptedKitchenHood,
 } from "./prompts.js";
 
 export type CommentReplyLang = "ro" | "ru" | "en";
@@ -103,6 +105,10 @@ Write the short private intro message now.`;
   let reply = await chatComplete(messages);
   if (asksAboutWindowType(reply)) {
     reply = await regenerateWithoutWindowTypeQuestion(messages, reply);
+  }
+  const hoodUserTextCR = `${postText || ""} ${commentText || ""}`;
+  if (introducesUnpromptedKitchenHood(reply, hoodUserTextCR)) {
+    reply = await regenerateWithoutUnpromptedKitchenHood(messages, reply, l);
   }
   // trim and cap length
   let out = (reply || "").trim();

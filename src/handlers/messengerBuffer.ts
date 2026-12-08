@@ -8,6 +8,10 @@ import {
   detectLanguageSmart,
   asksAboutWindowType,
   regenerateWithoutWindowTypeQuestion,
+  introducesUnpromptedKitchenHood,
+  regenerateWithoutUnpromptedKitchenHood,
+  userMentionedKitchenHood,
+  isKitchenHoodChunk,
 } from "../lib/prompts.js";
 import {
   normalizeContactLinks,
@@ -619,6 +623,20 @@ export async function processMessengerBuffer(psid: string): Promise<void> {
         }
       }
 
+      // Do not let kitchen-hood service chunks steer the reply unless the user raised the topic.
+      const hoodUserText = [
+        cleaned,
+        ...thread
+          .filter((m: any) => m?.role === "user")
+          .map((m: any) => String(m?.content ?? "")),
+      ].join(" ");
+      if (!userMentionedKitchenHood(hoodUserText)) {
+        for (let i = pool.length - 1; i >= 0; i--) {
+          if (isKitchenHoodChunk(pool[i].content)) pool.splice(i, 1);
+        }
+      }
+      if (pool.length === 0) pool.push(...candidates);
+
       const reranked = await rerank(
         cleaned,
         pool.map((c) => c.content),
@@ -750,6 +768,19 @@ export async function processMessengerBuffer(psid: string): Promise<void> {
       let reply = await chatComplete(messages);
       if (asksAboutWindowType(reply)) {
         reply = await regenerateWithoutWindowTypeQuestion(messages, reply);
+      }
+      const hoodUserTextGuard = [
+        cleaned,
+        ...thread
+          .filter((m: any) => m?.role === "user")
+          .map((m: any) => String(m?.content ?? "")),
+      ].join(" ");
+      if (introducesUnpromptedKitchenHood(reply, hoodUserTextGuard)) {
+        reply = await regenerateWithoutUnpromptedKitchenHood(
+          messages,
+          reply,
+          language,
+        );
       }
       safeReply = reply.replace(/<script[\s\S]*?<\/script>/gi, "");
       if (safeReply && !/[.?!:]\s*$/.test(safeReply.trim())) {
