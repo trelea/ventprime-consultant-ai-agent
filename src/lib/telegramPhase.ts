@@ -47,28 +47,28 @@ function leadLanguageName(lang: string | null | undefined): string {
 }
 
 const REASON_LABELS: Record<string, string> = {
-  phone_not_moldova_format: "telefon în format non-Moldova",
-  phone_md_prefix_invalid: "prefix telefon invalid",
-  phone_repeated_digits: "cifre repetate în telefon",
-  phone_sequential_digits: "cifre secvențiale în telefon",
-  name_empty: "nume gol",
-  name_no_vowels: "nume fără vocale",
-  name_low_vowel_ratio: "nume cu raport de vocale scăzut",
-  name_repeated_token: "token repetat în nume",
-  name_too_long: "nume prea lung",
-  name_single_token: "doar un singur token în nume",
-  name_not_capitalized: "nume fără majusculă inițială",
-  address_foreign_or_unstructured: "adresă nestructurată/suspectă",
-  address_locality_unlisted_but_structured: "localitate nerecunoscută, dar adresă structurată",
-  address_foreign_city: "oraș străin detectat",
-  address_too_short_or_no_letters: "adresă prea scurtă",
-  duplicate_phone_in_db: "telefon duplicat în DB",
-  test_psid: "PSID de test",
-  rooms_implausible: "număr de camere implauzibil",
-  signal_address_plausible_false: "adresa nu a fost recunoscută de model",
-  signal_name_realistic_false: "numele nu pare real pentru model",
-  signal_phone_plausible_moldova_false: "telefonul nu pare moldovenesc pentru model",
-  signal_rooms_plausible_false: "numărul de camere nu pare plauzibil pentru model",
+  phone_not_moldova_format: "телефон в не-Moldova формате",
+  phone_md_prefix_invalid: "неверный префикс телефона",
+  phone_repeated_digits: "повторяющиеся цифры в телефоне",
+  phone_sequential_digits: "последовательные цифры в телефоне",
+  name_empty: "пустое имя",
+  name_no_vowels: "имя без гласных",
+  name_low_vowel_ratio: "низкая доля гласных в имени",
+  name_repeated_token: "повторяющийся токен в имени",
+  name_too_long: "имя слишком длинное",
+  name_single_token: "только один токен в имени",
+  name_not_capitalized: "имя без заглавной буквы",
+  address_foreign_or_unstructured: "адрес неструктурированный/подозрительный",
+  address_locality_unlisted_but_structured: "неизвестный населённый пункт, но адрес структурирован",
+  address_foreign_city: "обнаружен иностранный город",
+  address_too_short_or_no_letters: "адрес слишком короткий",
+  duplicate_phone_in_db: "дубликат телефона в БД",
+  test_psid: "тестовый PSID",
+  rooms_implausible: "неправдоподобное количество комнат",
+  signal_address_plausible_false: "адрес не распознан моделью",
+  signal_name_realistic_false: "имя не выглядит реальным для модели",
+  signal_phone_plausible_moldova_false: "телефон не выглядит moldovenesc для модели",
+  signal_rooms_plausible_false: "количество комнат не выглядит правдоподобным для модели",
 };
 
 function humanizeReasons(reasons: string[]): string {
@@ -94,19 +94,19 @@ export async function summarizeLeadForTelegram(
   lead: LeadRow,
   eventType: "insert" | "update",
 ): Promise<string> {
-  const langName = leadLanguageName(lead.language);
-  const system = `You are an assistant for the VentPrime sales team. Summarize a lead for a Telegram group. Output in ${langName}. Each detail on its own line with an icon:
-👤 Client: <name>
-📞 Telefon: <phone>
-🛠️ Serviciu: <installation/consultation>
-📍 Adresă: <address or nespecificată>
-🏠 Număr de camere: <n or nespecificat>
-📅 Data: <date or nespecificată>
-🕙 Ora: <time or nespecificată>
-🌐 Limbă: <🇷🇴 Română / 🇬🇧 English / 🇷🇺 Русский>
-⚠️ Calitatea lead-ului: <verdict>
-📊 Scor de încredere: <score>/100
-📝 Concluzie: <short reason why real/suspicious/fake/spam, citing quality_reasons/signals>
+const langName = "Russian";
+  const system = `You are an assistant for the VentPrime sales team. Summarize a lead for a Telegram group. Output in Russian. Each detail on its own line with an icon:
+👤 Клиент: <name>
+📞 Телефон: <phone>
+🛠️ Услуга: <установка вентиляции/консультация>
+📍 Адрес: <address or не указан>
+🏠 Количество комнат: <n or не указано>
+📅 Дата: <date or не указана>
+🕙 Время: <time or не указано>
+🌐 Язык: <🇷🇴 Румынский / 🇬🇧 Английский / 🇷🇺 Русский>
+⚠️ Качество лида: <verdict>
+📊 Оценка доверия: <score>/100
+📝 Заключение: <short reason why real/suspicious/fake/spam, citing quality_reasons/signals>
 Be concise, no fluff, max 900 characters.`;
   const user = `Event: ${eventType}\nLead JSON:\n${JSON.stringify(lead)}`;
 
@@ -153,10 +153,10 @@ Be concise, no fluff, max 900 characters.`;
           : "";
         const verdictText =
           lead.quality_verdict === "likely_real"
-            ? "Lead pare real."
+            ? "Лид выглядит реальным."
             : lead.quality_verdict === "likely_fake"
-              ? "Lead suspect de fals/spam."
-              : "Lead necesită verificare.";
+              ? "Лид подозрителен на фальш/спам."
+              : "Лид требует проверки.";
         finalConcl = `${verdictText}${reasonText}`;
       }
 
@@ -169,23 +169,23 @@ Be concise, no fluff, max 900 characters.`;
 
   // Deterministic fallback.
   const langIcon =
-    lead.language === "ru" ? "🇷🇺 Русский" : lead.language === "en" ? "🇬🇧 English" : "🇷🇴 Română";
+    lead.language === "ru" ? "🇷🇺 Русский" : lead.language === "en" ? "🇬🇧 Английский" : "🇷🇴 Румынский";
   const intentLabel =
-    lead.intent === "installation_request" ? "Instalare ventilație" : "Consultație";
+    lead.intent === "installation_request" ? "Установка вентиляции" : "Консультация";
   const lines: string[] = [];
-  lines.push(`👤 Client: ${lead.full_name}`);
-  lines.push(`📞 Telefon: ${lead.phone}`);
-  lines.push(`🛠️ Serviciu: ${intentLabel}`);
-  lines.push(`📍 Adresă: ${lead.address || "nespecificată"}`);
+  lines.push(`👤 Клиент: ${lead.full_name}`);
+  lines.push(`📞 Телефон: ${lead.phone}`);
+  lines.push(`🛠️ Услуга: ${intentLabel}`);
+  lines.push(`📍 Адрес: ${lead.address || "не указан"}`);
   lines.push(
-    `🏠 Număr de camere: ${lead.affected_rooms_count != null ? lead.affected_rooms_count : "nespecificat"}`,
+    `🏠 Количество комнат: ${lead.affected_rooms_count != null ? lead.affected_rooms_count : "не указано"}`,
   );
-  lines.push(`📅 Data: ${lead.preferred_install_date || "nespecificată"}`);
-  lines.push(`🕙 Ora: ${lead.preferred_install_time || "nespecificată"}`);
-  lines.push(`🌐 Limbă: ${langIcon}`);
+  lines.push(`📅 Дата: ${lead.preferred_install_date || "не указана"}`);
+  lines.push(`🕙 Время: ${lead.preferred_install_time || "не указано"}`);
+  lines.push(`🌐 Язык: ${langIcon}`);
   lines.push("");
-  lines.push(`⚠️ Calitatea lead-ului: ${lead.quality_verdict}`);
-  lines.push(`📊 Scor de încredere: ${lead.quality_score}/100`);
+  lines.push(`⚠️ Качество лида: ${lead.quality_verdict}`);
+  lines.push(`📊 Оценка доверия: ${lead.quality_score}/100`);
   let reasons: string[] = [];
   try {
     const parsed = JSON.parse(String(lead.quality_reasons || "[]"));
@@ -198,10 +198,10 @@ Be concise, no fluff, max 900 characters.`;
   lines.push(
     `📝 Concluzie: ${
       lead.quality_verdict === "likely_real"
-        ? "Lead pare real."
+        ? "Лид выглядит реальным."
         : lead.quality_verdict === "likely_fake"
-          ? "Lead suspect de fals/spam."
-          : "Lead necesită verificare."
+          ? "Лид подозрителен на фальш/спам."
+          : "Лид требует проверки."
     }${reasonText}`,
   );
   return lines.join("\n");
@@ -264,8 +264,8 @@ export async function processTelegramPhaseQueue(
       const summary = await summarizeLeadForTelegram(lead, eventType);
       const header =
         eventType === "insert" || !hasExistingMessage
-          ? "🆕 Lead nou"
-          : "✏️ Lead actualizat";
+          ? "🆕 Новый лид"
+          : "✏️ Лид обновлён";
       const text = `${header} #${lead.id}\n\n${summary}`;
 
       let messageId: string | null = lead.telegram_message_id ?? null;
