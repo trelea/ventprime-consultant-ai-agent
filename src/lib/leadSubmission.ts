@@ -1,5 +1,11 @@
 import { db } from "../db.js";
 import { errInfo } from "./utils.js";
+import { assessLeadQuality } from "./leadQuality.js";
+import { validatePhone } from "./moldovaValidators.js";
+import {
+  resetTelegramPhase,
+  processTelegramPhaseQueue,
+} from "./telegramPhase.js";
 
 export type LeadSubmissionSnapshot = {
   id: number;
@@ -66,6 +72,174 @@ export function markLeadSubmitted(sessionKey: string): void {
   submittedLeadCache.delete(sessionKey);
 }
 
+export async function updateLeadSubmission(input: {
+  sessionKey: string;
+  leadSubmissionId: number;
+  full_name?: string | null;
+  phone?: string | null;
+  address?: string | null;
+  affected_rooms_count?: number | null;
+  intent?: string | null;
+  date?: string | null;
+  weekday?: string | null;
+  time?: string | null;
+  notes?: string | null;
+  recomputeQuality?: boolean;
+}): Promise<void> {
+  const nowIso = new Date().toISOString();
+  const row = await db
+    .selectFrom("lead_submissions")
+    .selectAll()
+    .where("id", "=", input.leadSubmissionId)
+    .where("session_key", "=", input.sessionKey)
+    .executeTakeFirst();
+  if (!row) return;
+
+  const r = row as any;
+  const merged = {
+    full_name: input.full_name !== undefined ? input.full_name : r.full_name,
+    phone: input.phone !== undefined ? input.phone : r.phone,
+    address: input.address !== undefined ? input.address : r.address,
+    affected_rooms_count:
+      input.affected_rooms_count !== undefined
+        ? input.affected_rooms_count
+        : r.affected_rooms_count,
+    intent: input.intent !== undefined ? input.intent : r.intent,
+  };
+
+  const dataChanged =
+    input.full_name !== undefined ||
+    input.phone !== undefined ||
+    input.address !== undefined ||
+    input.affected_rooms_count !== undefined ||
+    input.intent !== undefined;
+
+  const scheduleProvided =
+    input.date !== undefined ||
+    input.weekday !== undefined ||
+    input.time !== undefined ||
+    input.notes !== undefined;
+
+  const newDate =
+    input.date !== undefined ? input.date : scheduleProvided ? r.preferred_install_date : r.preferred_install_date;
+  const newWeekday =
+    input.weekday !== undefined ? input.weekday : scheduleProvided ? r.preferred_install_weekday : r.preferred_install_weekday;
+  const newTime =
+    input.time !== undefined ? input.time : scheduleProvided ? r.preferred_install_time : r.preferred_install_time;
+  const newNotes =
+    input.notes !== undefined ? input.notes : scheduleProvided ? r.preferred_install_notes : r.preferred_install_notes;
+
+  // Parse existing payload.
+  let payload: any = {};
+  if (r.submitted_payload) {
+    try {
+      payload = JSON.parse(String(r.submitted_payload));
+    } catch {
+      payload = {};
+    }
+  }
+
+  // Quality recompute if data changed.
+  const set: Record<string, unknown> = {
+    full_name: merged.full_name,
+    phone: merged.phone,
+    address: merged.address,
+    affected_rooms_count: merged.affected_rooms_count,
+    intent: merged.intent,
+    updated_at: nowIso,
+  };
+
+  if (scheduleProvided) {
+    set.preferred_install_date = newDate;
+    set.preferred_install_weekday = newWeekday;
+    set.preferred_install_time = newTime;
+    set.preferred_install_notes = newNotes;
+    set.preferred_install_updated_at = nowIso;
+  }
+
+  if (dataChanged || input.recomputeQuality) {
+    // Duplicate phone check if phone changed.
+    let duplicatePhone = false;
+    if (input.phone !== undefined && input.phone !== r.phone) {
+      try {
+        const { normalized } = validatePhone(String(merged.phone));
+        const existing = await db
+          .selectFrom("lead_submissions")
+          .select("id")
+          .where("phone_normalized", "=", normalized)
+          .where("id", "!=", input.leadSubmissionId)
+          .executeTakeFirst();
+        duplicatePhone = !!existing;
+      } catch (e) {
+        console.error("[Lead] duplicate phone check failed:", e);
+      }
+    }
+    try {
+      const quality = await assessLeadQuality({
+        intent: (merged.intent as any) || r.intent,
+        full_name: String(merged.full_name || ""),
+        phone: String(merged.phone || ""),
+        address: merged.address ?? undefined,
+        affected_rooms_count: merged.affected_rooms_count ?? undefined,
+        language: r.language || undefined,
+        trigger_user_text: r.trigger_user_text || undefined,
+        psid: r.psid,
+        duplicatePhone,
+      });
+      set.quality_verdict = quality.verdict;
+      set.quality_score = quality.score;
+      set.quality_confidence = quality.confidence;
+      set.quality_reasons = JSON.stringify(quality.reasons);
+      set.quality_signals = JSON.stringify(quality.signals);
+      set.quality_raw = quality.raw;
+      set.is_real_quality = quality.verdict === "likely_real" ? 1 : 0;
+      set.phone_normalized = quality.phone_normalized;
+      set.is_moldova_phone = quality.is_moldova_phone ? 1 : 0;
+    } catch (e) {
+      console.error("[Lead] quality recompute failed", {
+        leadSubmissionId: input.leadSubmissionId,
+        ...errInfo(e),
+      });
+    }
+  }
+
+  // Update payload.
+  payload.full_name = merged.full_name;
+  payload.phone = merged.phone;
+  payload.address = merged.address;
+  payload.affected_rooms_count = merged.affected_rooms_count;
+  payload.intent = merged.intent;
+  if (scheduleProvided) {
+    payload.preferred_install_schedule = {
+      date: newDate,
+      weekday: newWeekday,
+      time: newTime,
+      notes: newNotes,
+      updated_at: nowIso,
+    };
+  }
+  payload.updated_at = nowIso;
+  set.submitted_payload = JSON.stringify(payload);
+
+  // Mark as needing (re)send to Telegram group, but keep message id for in-place edit.
+  set.telegram_phase_submitted = 0;
+
+  await db
+    .updateTable("lead_submissions")
+    .set(set as any)
+    .where("id", "=", input.leadSubmissionId)
+    .where("session_key", "=", input.sessionKey)
+    .execute();
+
+  submittedLeadCache.delete(input.sessionKey);
+
+  void resetTelegramPhase(input.leadSubmissionId)
+    .then(() => processTelegramPhaseQueue(3))
+    .catch((e) =>
+      console.error("[Lead] telegram phase process failed", errInfo(e)),
+    );
+}
+
 export async function updateLeadSubmissionSchedule(input: {
   sessionKey: string;
   leadSubmissionId: number;
@@ -74,44 +248,14 @@ export async function updateLeadSubmissionSchedule(input: {
   time: string | null;
   notes: string | null;
 }): Promise<void> {
-  const nowIso = new Date().toISOString();
-  const row = await db
-    .selectFrom("lead_submissions")
-    .select(["submitted_payload"])
-    .where("id", "=", input.leadSubmissionId)
-    .where("session_key", "=", input.sessionKey)
-    .executeTakeFirst();
-  let payload: any = {};
-  if (row?.submitted_payload) {
-    try {
-      payload = JSON.parse(String((row as any).submitted_payload));
-    } catch {
-      payload = {};
-    }
-  }
-  payload.preferred_install_schedule = {
+  await updateLeadSubmission({
+    sessionKey: input.sessionKey,
+    leadSubmissionId: input.leadSubmissionId,
     date: input.date,
     weekday: input.weekday,
     time: input.time,
     notes: input.notes,
-    updated_at: nowIso,
-  };
-  payload.updated_at = nowIso;
-  await db
-    .updateTable("lead_submissions")
-    .set({
-      preferred_install_date: input.date,
-      preferred_install_weekday: input.weekday,
-      preferred_install_time: input.time,
-      preferred_install_notes: input.notes,
-      preferred_install_updated_at: nowIso,
-      updated_at: nowIso,
-      submitted_payload: JSON.stringify(payload),
-    } as any)
-    .where("id", "=", input.leadSubmissionId)
-    .where("session_key", "=", input.sessionKey)
-    .execute();
-  submittedLeadCache.delete(input.sessionKey);
+  });
 }
 
 export function getLeadElapsedMinutes(

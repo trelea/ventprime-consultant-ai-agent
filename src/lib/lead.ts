@@ -10,6 +10,7 @@ import {
   validateName,
   validateAddress,
 } from "./moldovaValidators.js";
+import { normalizeAddressWithLlm } from "./addressNormalize.js";
 import {
   extractPreferredInstallSchedule,
   formatScheduleForHuman,
@@ -697,11 +698,42 @@ export async function applyLeadCaptureInput(
       if (av.plausible || attempts >= 2) {
         state.data.location_address = a;
       } else {
-        if (!state.data.location_address) invalid.push("location_address");
-        state.fieldAttempts = {
-          ...(state.fieldAttempts || {}),
-          location_address: attempts + 1,
-        };
+        // LLM-assisted normalization for flexible/colloquial addresses.
+        let accepted = false;
+        let normalizedValue = a;
+        let missingNumber = false;
+        try {
+          const norm = await normalizeAddressWithLlm(a, state.lang);
+          if (norm.isMoldova && norm.confidence >= 0.6) {
+            accepted = true;
+            if (norm.normalized) normalizedValue = norm.normalized;
+            if (norm.missing.includes("number") && !norm.number) missingNumber = true;
+          }
+        } catch (e) {
+          // fall back to deterministic behavior below
+        }
+        if (accepted) {
+          // If only the house number is missing, accept the normalized
+          // address but mark location as needing the number on first attempt.
+          if (missingNumber && attempts === 0 && !state.data.location_address) {
+            state.data.location_address = normalizedValue;
+            invalid.push("location_address");
+            state.fieldAttempts = {
+              ...(state.fieldAttempts || {}),
+              location_address: attempts + 1,
+            };
+            // stash the partial normalized address for a targeted prompt
+            (state as any)._addressMissingNumber = true;
+          } else {
+            state.data.location_address = normalizedValue;
+          }
+        } else {
+          if (!state.data.location_address) invalid.push("location_address");
+          state.fieldAttempts = {
+            ...(state.fieldAttempts || {}),
+            location_address: attempts + 1,
+          };
+        }
       }
     } else if (!state.data.location_address) invalid.push("location_address");
   }
@@ -811,7 +843,10 @@ export async function applyLeadCaptureInput(
   for (const f of required) {
     if (!state.data[f]) {
       const attempts = state.fieldAttempts?.[f] ?? 0;
-      state.fieldAttempts = { ...(state.fieldAttempts || {}), [f]: attempts + 1 };
+      state.fieldAttempts = {
+        ...(state.fieldAttempts || {}),
+        [f]: attempts + 1,
+      };
     }
   }
   const missing = required.filter((f) => {
@@ -988,6 +1023,19 @@ function complete(state: LeadCaptureState): LeadCaptureResult {
       reply = `Mulțumim! Am primit datele și am înregistrat ${typeLabel}. Le-am transmis echipei și vă sunăm astăzi, imediat ce un consultant este disponibil.`;
     }
   }
+  const privacyUrl =
+    l === "ru"
+      ? "https://ventprime.md/ru/politika-konfidencialnosti"
+      : l === "en"
+        ? "https://ventprime.md/en/privacy-policy"
+        : "https://ventprime.md/ro/confidentialitate";
+  const privacyLabel =
+    l === "ru"
+      ? "Политика конфиденциальности"
+      : l === "en"
+        ? "Privacy Policy"
+        : "Politica de confidențialitate";
+  reply = `${reply}\n\n${privacyLabel}: ${privacyUrl}`;
   return { reply, done: true, submission };
 }
 

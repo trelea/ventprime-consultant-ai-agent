@@ -9,4 +9,17 @@ export default {
     resetDb();
     return app.fetch(request, env, ctx);
   },
+  async scheduled(event: any, env: Record<string, string>, ctx: any) {
+    (globalThis as any).process = { env, cwd: () => "." };
+    const [{ resetDb }, { processTelegramPhaseQueue }] = await Promise.all([
+      import("./db.js"),
+      import("./lib/telegramPhase.js"),
+    ]);
+    resetDb();
+    ctx.waitUntil(
+      processTelegramPhaseQueue(10).catch((e) =>
+        console.error("[TelegramPhase] scheduled run failed", e),
+      ),
+    );
+  },
 };

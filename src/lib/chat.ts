@@ -19,6 +19,7 @@ export interface ChatCompletionOptions {
   temperature?: number;
   top_p?: number;
   max_tokens?: number;
+  reasoning?: { effort: string } | null;
 }
 
 async function requestCompletion(
@@ -49,7 +50,9 @@ async function requestCompletion(
         top_p: opts?.top_p ?? 0.9,
         max_tokens:
           opts?.max_tokens ?? (Number(process.env.CHAT_MAX_TOKENS) || 1024),
-        reasoning: { effort: "high" },
+        ...(opts?.reasoning === null
+          ? {}
+          : { reasoning: opts?.reasoning ?? { effort: "high" } }),
       }),
       signal: controller.signal,
     });

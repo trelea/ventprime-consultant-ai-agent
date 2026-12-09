@@ -46,6 +46,8 @@ jobs:
           META_GRAPH_API_VERSION: ${{ secrets.META_GRAPH_API_VERSION }}
           LOCAL_WEBHOOK_URL: ${{ secrets.LOCAL_WEBHOOK_URL }}
           LOCAL_TEST_PSID: ${{ secrets.LOCAL_TEST_PSID }}
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
         run: |
           jq -n \
             --arg META_APP_SECRET "$META_APP_SECRET" \
@@ -61,6 +63,8 @@ jobs:
             --arg META_GRAPH_API_VERSION "$META_GRAPH_API_VERSION" \
             --arg LOCAL_WEBHOOK_URL "$LOCAL_WEBHOOK_URL" \
             --arg LOCAL_TEST_PSID "$LOCAL_TEST_PSID" \
+            --arg TELEGRAM_BOT_TOKEN "$TELEGRAM_BOT_TOKEN" \
+            --arg TELEGRAM_CHAT_ID "$TELEGRAM_CHAT_ID" \
             '{
               META_APP_SECRET: $META_APP_SECRET,
               META_WEBHOOK_VERIFY_TOKEN: $META_WEBHOOK_VERIFY_TOKEN,
@@ -74,7 +78,9 @@ jobs:
               CHAT_MAX_TOKENS: $CHAT_MAX_TOKENS,
               META_GRAPH_API_VERSION: $META_GRAPH_API_VERSION,
               LOCAL_WEBHOOK_URL: $LOCAL_WEBHOOK_URL,
-              LOCAL_TEST_PSID: $LOCAL_TEST_PSID
+              LOCAL_TEST_PSID: $LOCAL_TEST_PSID,
+              TELEGRAM_BOT_TOKEN: $TELEGRAM_BOT_TOKEN,
+              TELEGRAM_CHAT_ID: $TELEGRAM_CHAT_ID
             }' > secrets.json
           npx wrangler secret bulk secrets.json
 

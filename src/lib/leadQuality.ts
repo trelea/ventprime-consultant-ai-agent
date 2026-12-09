@@ -7,6 +7,7 @@ import {
   validateAddress,
   computeQualityScore,
 } from "./moldovaValidators.js";
+import { normalizeAddressWithLlm } from "./addressNormalize.js";
 
 export type LeadQualityVerdict =
   | "likely_real"
@@ -69,10 +70,29 @@ export async function assessLeadQuality(input: {
 }): Promise<LeadQualityResult> {
   const phoneV = validatePhone(input.phone);
   const nameV = validateName(input.full_name);
-  const addressV =
+  let addressV =
     !input.address && input.intent === "installation_request"
       ? { plausible: false, reasons: ["address_missing"], score: 0, localityMatched: false }
       : validateAddress(input.address);
+  // LLM-assisted fallback for flexible/colloquial addresses.
+  if (input.address && !addressV.plausible) {
+    try {
+      const norm = await normalizeAddressWithLlm(
+        input.address,
+        input.language || "ro",
+      );
+      if (norm.isMoldova && norm.confidence >= 0.6) {
+        addressV = {
+          plausible: true,
+          reasons: [],
+          score: 80,
+          localityMatched: true,
+        };
+      }
+    } catch {
+      // keep deterministic result
+    }
+  }
   const normalized = phoneV.normalized;
   const isMoldova = phoneV.isMoldova;
 

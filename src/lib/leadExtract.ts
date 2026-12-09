@@ -116,7 +116,11 @@ async function extractWithLlm(input: ExtractInput): Promise<ExtractedFields> {
       }),
     },
   ];
-  const raw = await chatComplete(messages, { temperature: 0, max_tokens: 300 });
+  const raw = await chatComplete(messages, {
+    temperature: 0,
+    max_tokens: 300,
+    reasoning: null,
+  });
   let parsed = extractJson(raw);
   if (!parsed || typeof parsed !== "object") {
     console.error(
@@ -136,6 +140,7 @@ async function extractWithLlm(input: ExtractInput): Promise<ExtractedFields> {
     const raw2 = await chatComplete(retryMessages, {
       temperature: 0,
       max_tokens: 300,
+      reasoning: null,
     });
     parsed = extractJson(raw2);
     if (!parsed || typeof parsed !== "object") {

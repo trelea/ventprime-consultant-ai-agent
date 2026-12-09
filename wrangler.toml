@@ -25,3 +25,6 @@ persist = true
 
 [observability.issue_detection]
 enabled = true
+
+[triggers]
+crons = ["*/5 * * * *"]

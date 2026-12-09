@@ -1,5 +1,6 @@
 import { db } from "../db.js";
 import { errInfo } from "../lib/utils.js";
+import { looksLikeQuestion } from "../lib/textHeuristics.js";
 import { embedText } from "../lib/embeddings.js";
 import { chatComplete, type ChatMessage } from "../lib/chat.js";
 import { retrieveTopK } from "../retrieval.js";
@@ -51,6 +52,7 @@ import {
   buildLateContactReply,
   type LeadIntent,
 } from "../lib/lead.js";
+import { extractLeadFields } from "../lib/leadExtract.js";
 import {
   extractPreferredInstallSchedule,
   looksLikeSchedulePreference,
@@ -83,6 +85,7 @@ import {
   getLatestLeadSubmission,
   getLeadElapsedMinutes,
   updateLeadSubmissionSchedule,
+  updateLeadSubmission,
 } from "../lib/leadSubmission.js";
 import {
   getPendingSchedule,
@@ -213,6 +216,51 @@ export async function processMessengerBuffer(psid: string): Promise<void> {
         }),
       );
       return;
+    }
+
+    // Post-submit data correction: user may correct name/phone/address/rooms after submission.
+    if (leadSubmitted && !activeCapture && latestLead && !looksLikeQuestion(cleaned)) {
+      try {
+        const langCorr = await detectLanguageSmart(cleaned);
+        const langNorm = (langCorr === "ru" || langCorr === "en" ? langCorr : "ro") as "ro" | "ru" | "en";
+        const extracted = await extractLeadFields({
+          intent: (latestLead.intent === "installation_request"
+            ? "installation_request"
+            : "consultation") as any,
+          lang: langNorm,
+          messages: [cleaned],
+        });
+        const f = extracted.fields || {};
+        const hasCorrection =
+          !!f.full_name ||
+          !!f.phone ||
+          !!f.location_address ||
+          typeof f.affected_rooms_count === "number";
+        if (hasCorrection) {
+          await updateLeadSubmission({
+            sessionKey: sessionId,
+            leadSubmissionId: latestLead.id,
+            full_name: f.full_name ?? undefined,
+            phone: f.phone ?? undefined,
+            address: f.location_address ?? undefined,
+            affected_rooms_count: f.affected_rooms_count ?? undefined,
+          });
+          const reply =
+            langNorm === "ru"
+              ? "Готово, обновил данные вашей заявки. Специалист свяжется с вами по телефону."
+              : langNorm === "en"
+                ? "Done, I've updated your request details. Our specialist will contact you by phone."
+                : "Gata, am actualizat datele solicitării. Specialistul vă va contacta telefonic.";
+          await appendMessage(sessionId, "user", cleaned, null).catch(() => {});
+          await appendMessage(sessionId, "assistant", reply, process.env.CHAT_MODEL || null).catch(() => {});
+          await sendTextMessage(psid, reply).catch((e) =>
+            console.error("[Lead] correction reply failed", { psid: maskPsid(psid), sessionId, ...errInfo(e) }),
+          );
+          return;
+        }
+      } catch (e) {
+        console.error("[Lead] correction detection failed", { psid: maskPsid(psid), sessionId, ...errInfo(e) });
+      }
     }
 
     // Post-submit installation schedule preference: update existing lead, no new lead, no personal data re-ask.

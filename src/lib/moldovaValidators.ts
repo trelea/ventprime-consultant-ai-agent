@@ -157,95 +157,43 @@ export function validateName(raw: string): NameValidation {
   return { plausible: plausibleFinal, reasons, score };
 }
 
-// Moldovan localities (RO/RU/EN aliases). Not exhaustive, but covers the big
-// ones + transliteration. Unknown localities are not a hard fail IF the
-// address has a street marker + number (village case).
-const MD_LOCALITIES = new Set([
-  "chisinau",
-  "kisinev",
-  "kisineu",
-  "кишинев",
-  "chis",
-  "balti",
-  "beltsy",
-  "бельцы",
-  "balt",
-  "bender",
-  "tighina",
-  "бендеры",
-  "тигина",
-  "tiraspol",
-  "тирасполь",
-  "comrat",
-  "комрат",
-  "cahul",
-  "кахул",
-  "ungheni",
-  "унгены",
-  "orhei",
-  "орхей",
-  "soroca",
-  "сорока",
-  "edinet",
-  "еденец",
-  "drochia",
-  "дрокия",
-  "falesti",
-  "фалешты",
-  "hincesti",
-  "хынчешты",
-  "istr",
-  "strășeni",
-  "strasheni",
-  "стрышены",
-  "anenii",
-  "noi",
-  "анений",
-  "ной",
-  "cricova",
-  "крикова",
-  "durlesti",
-  "дурлешты",
-  "codru",
-  "кодру",
-  "vadul",
-  "lui",
-  "vodă",
-  "вода",
-  "criuleni",
-  "криуляны",
-  "nisporeni",
-  "ниспорены",
-  "rezina",
-  "резина",
-  "ribnita",
-  "рыбница",
-  "dubasari",
-  "дубоссары",
-  "grigoriopol",
-  "григориополь",
-  "slobozia",
-  "слободзея",
-  "calarași",
-  "calarasi",
-  "калараш",
-  "leova",
-  "леова",
-  "cantemir",
-  "кантемир",
-  "gagauzia",
-  "гагаузия",
-  "vulcanesti",
-  "вулканешты",
-  "taraclia",
-  "тараклия",
-  "basarabeasca",
-  "басарабяска",
-  "stefan",
-  "vodă",
-  "ștefan",
-  "стефан",
-]);
+// Moldovan localities (RO/RU/EN) from the official CUATM-based dataset
+// (@geomelon/moldova, 1681 localities). Cross-language: we store normalized
+// forms for Romanian, Russian and English so a user can write in any of them.
+import geomelon from "@geomelon/moldova";
+
+function normalizeLocalityName(raw: string): string {
+  return (raw || "")
+    .toLowerCase()
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .replace(/[^a-z0-9а-яё]/gi, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+const MD_LOCALITIES = new Set<string>();
+try {
+  const cities = (geomelon as any).cities ? (geomelon as any).cities({}) : [];
+  for (const c of cities) {
+    const names = new Set<string>();
+    if (c?.name) names.add(c.name);
+    const t = c?.translations || {};
+    for (const k of ["ro", "ru", "en"]) {
+      if (t[k]) names.add(t[k]);
+    }
+    for (const n of names) {
+      const norm = normalizeLocalityName(n);
+      if (norm) MD_LOCALITIES.add(norm);
+      // Also add individual tokens (for multi-word localities like "Chișinău mun.").
+      for (const tok of norm.split(" ")) {
+        if (tok.length >= 3) MD_LOCALITIES.add(tok);
+      }
+    }
+  }
+} catch {
+  // Fall back to empty set; structured-address fallback still works.
+}
 
 const STREET_MARKER_RE =
   /\b(str\.?|strada|bd\.?|bulevard|aleea|șos\.?|soseaua|ул\.?|улица|проспект|пр-т|дом|д\.|ap\.?|apartament)\b/i;
@@ -273,7 +221,7 @@ export function validateAddress(
   const norm = lower
     .normalize("NFD")
     .replace(/[\u0300-\u036f]/g, "")
-    .replace(/[^a-z0-9\s]/g, " ");
+    .replace(/[^a-z0-9а-яё\s]/gi, " ");
   const tokens = norm.split(/\s+/).filter(Boolean);
 
   let localityMatched = tokens.some((t) => MD_LOCALITIES.has(t));

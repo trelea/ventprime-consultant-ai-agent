@@ -226,6 +226,18 @@
   resolved "https://registry.npmjs.org/@esbuild/linux-x64/-/linux-x64-0.28.2.tgz"
   integrity sha512-4xTZr1FUmSoQW4XIWmit3tzQrUTZM+N3P0XV8xROKYF50XfI7xeO90+1bZvNwxIufQ9hDQVRJH5YhgPVF8A/HQ==
 
+"@geomelon/data-query@^1.0.0":
+  version "1.0.0"
+  resolved "https://registry.npmjs.org/@geomelon/data-query/-/data-query-1.0.0.tgz"
+  integrity sha512-4ogp/g1E5QFRfY9Fypsrajx9rd2IStnzPVCoG5UxVz6i1KZ/FiP5Xls39j1ltkdvcwMzHIkcGar0DIurtxLglw==
+
+"@geomelon/moldova@^1.0.0":
+  version "1.0.0"
+  resolved "https://registry.npmjs.org/@geomelon/moldova/-/moldova-1.0.0.tgz"
+  integrity sha512-oesW/KOaKCJ2/7PHwa/6PbUc9ktQhi2I2mxVGRB0cUw7RKqmuPte3CvA/Vqm3yY/4SjG59Bm5Ie1D2nGE1KoaA==
+  dependencies:
+    "@geomelon/data-query" "^1.0.0"
+
 "@hono/node-server@^2.1.3":
   version "2.1.11"
   resolved "https://registry.npmjs.org/@hono/node-server/-/node-server-2.1.11.tgz"

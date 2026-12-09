@@ -104,6 +104,8 @@ export interface Database {
     quality_raw: string | null;
     is_real_quality: number;
     submitted_payload: string;
+    telegram_phase_submitted: Generated<number>;
+    telegram_message_id: string | null;
   };
   page_comment_replies: {
     id: Generated<number>;

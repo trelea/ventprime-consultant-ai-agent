@@ -19,7 +19,11 @@ import {
   sendQuickReplies,
   maskPsid,
 } from "../lib/messengerSend.js";
-import { applyLeadCaptureInput, promptForStep, missingReply } from "../lib/lead.js";
+import {
+  applyLeadCaptureInput,
+  promptForStep,
+  missingReply,
+} from "../lib/lead.js";
 import type { LeadCaptureState } from "../lib/lead.js";
 import {
   leadCaptures,
@@ -32,6 +36,7 @@ import {
   clearPendingSchedule,
 } from "../lib/pendingSchedule.js";
 import { markLeadSubmitted } from "../lib/leadSubmission.js";
+import { processTelegramPhaseQueue } from "../lib/telegramPhase.js";
 
 /**
  * One lead-capture turn: extract EVERYTHING the customer has sent since the
@@ -161,10 +166,12 @@ export async function handleLeadCaptureTurn(
       // Ensure missing required fields are still asked, even during passthrough.
       const missingNow = result.missing ?? [];
       if (missingNow.length > 0) {
-        const ask = missingReply(state.lang, missingNow, result.invalidFields ?? []);
-        safeReply = safeReply.trim()
-          ? `${safeReply.trim()}\n\n${ask}`
-          : ask;
+        const ask = missingReply(
+          state.lang,
+          missingNow,
+          result.invalidFields ?? [],
+        );
+        safeReply = safeReply.trim() ? `${safeReply.trim()}\n\n${ask}` : ask;
       }
       await appendMessage(
         sessionId,
@@ -371,6 +378,9 @@ export async function handleLeadCaptureTurn(
       );
       markLeadSubmitted(sessionId);
       leadSaved = true;
+      void processTelegramPhaseQueue(3).catch((e) =>
+        console.error("[Lead] telegram phase process failed", e),
+      );
     } catch (e) {
       console.error("[Lead] db_save_failed", {
         psid: maskPsid(psid),
