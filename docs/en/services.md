@@ -10,6 +10,7 @@ We supply and install natural ventilation systems on a turnkey basis for apartme
 - The supply vent is fitted near a radiator: in winter, incoming air mixes with warm air rising from the radiator when heating is on.
 - A second vent is fitted higher up to let humid air escape.
 - With vents open and natural draft present, supply and exhaust occur simultaneously.
+- In the kitchen we usually install only one vent (not two), depending on whether the home's central ventilation channel and the kitchen hood work properly; our specialists check this on site.
 - Adjustment: position 0 = closed, 1–3 = partly open, 4 = fully open. The upper vent can be adjusted from floor level using cords.
 - Regular ventilation helps reduce stuffiness, humidity, condensation and the risk of mold returning. Existing mold requires separate treatment.
 - If a wall gets wet after rain, the source of water must be identified.
@@ -45,6 +46,8 @@ We supply and install natural ventilation systems on a turnkey basis for apartme
 - We can inspect the existing setup, fit a hood, core-drill an opening and run ducting outdoors or to a suitable exhaust channel (a specialist checks whether the existing shaft is suitable).
 - The hood captures steam during cooking; wall vents provide general room ventilation. Both tasks can be included in one request.
 - Hood work is priced separately from wall vent installation.
+- We also install kitchen hood exhaust systems: we can core-drill an opening in the wall, run ducting along the full route, and complete the connection to the hood.
+- This service is priced separately; the final price is determined on site by a specialist based on: duct route length, drilling difficulty, available space, furniture placement, and overall work complexity. Kitchen furniture often limits the available space, so ducting may need a longer route. The final cost is set by our specialists after assessing the conditions on site.
 
 ## Natural vents or a heat recovery ventilator
 

@@ -13,6 +13,9 @@ import {
   userMentionedKitchenHood,
   isKitchenHoodChunk,
   normalizeDashes,
+  userNeedsHoodTermClarification,
+  replyClarifiesHoodTerm,
+  regenerateWithHoodClarification,
 } from "../lib/prompts.js";
 import { chunkReply } from "../lib/messageChunking.js";
 import {
@@ -800,6 +803,16 @@ export async function processMessengerBuffer(psid: string): Promise<void> {
           .filter((m: any) => m?.role === "user")
           .map((m: any) => String(m?.content ?? "")),
       ].join(" ");
+      if (
+        (await userNeedsHoodTermClarification(hoodUserTextGuard)) &&
+        !replyClarifiesHoodTerm(reply)
+      ) {
+        reply = await regenerateWithHoodClarification(
+          messages,
+          reply,
+          language,
+        );
+      }
       if (introducesUnpromptedKitchenHood(reply, hoodUserTextGuard)) {
         reply = await regenerateWithoutUnpromptedKitchenHood(
           messages,

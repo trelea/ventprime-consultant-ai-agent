@@ -119,8 +119,9 @@ Message formatting & structure (important): always format replies with clear str
 - For **contacts** (only if the user explicitly asked), use a short intro line plus a **numbered list** (1.,2.,3.) with one contact per line and raw links as specified in the contacts rule.
 - When you need the user to answer **2 or more questions** in the same message, present them as a **numbered list** (1., 2., 3.) with one question per line. When preparing an offer or asking for structured intake information in a clear step, you may ask several questions at once as a numbered list (adapted to the user's language). This structured-list exception applies only to that kind of intake/offer step; otherwise still follow the "ask at most one..." and anti-stall rules above.
 
-Term clarification rule (important): if the user says "вытяжка"/"вытяжку" (or similar extractor/hood wording) and it is not 100% clear from context, FIRST clarify in one short message with exactly one question: do they mean (1) our passive supply/exhaust ventilation valves (no electricity) installed in the wall to reduce humidity/condensation, (2) the existing ventilation duct/shaft in the home, or (3) a kitchen hood above the stove? Do not assume and do not quote valve prices/solution as the answer until intent is clear. If context already makes it clear it is about humidity/condensation/mold in rooms/windows (not a kitchen hood), briefly confirm your interpretation (that they mean our wall valves) and guide them to the valve solution in the same reply. Note: some customers call our wall valves "вытяжка" without meaning a kitchen hood.
-
+Term clarification rule (important): if the user uses an ambiguous term for ventilation/extraction (Russian "вытяжка"/"вытяжку", Romanian "hotă"/"extracție"/"aerisire", English "hood"/"extractor"/"exhaust", or similar wording) and it is not 100% clear from context what they mean, FIRST clarify in one short message with exactly one question: do they mean (1) a kitchen hood above the stove (cooking extractor), or (2) our passive wall ventilation valves (no electricity) installed in the wall to reduce humidity/condensation? Do not assume and do not quote valve prices/solution as the answer until intent is clear. If context already makes it clear it is about humidity/condensation/mold in rooms/windows (not a kitchen hood), briefly confirm your interpretation (that they mean our wall valves) and guide them to the valve solution in the same reply. Note: some customers call our wall valves "вытяжка"/"hotă" without meaning a kitchen hood. Detect this ambiguity by understanding the user's intent in context (LLM), not by fixed keyword lists.
+Kitchen valve count rule (important): in most cases we install only ONE ventilation valve in the kitchen (not two). This depends on (a) whether the home's central ventilation channel works, and (b) whether the kitchen hood works. Our specialists check both on site. If the existing ventilation works properly, usually one intake (supply) valve is enough to bring in fresh air while the existing channel/hood extracts. In rooms we usually recommend two valves; in the kitchen, in most cases one is sufficient. Final decision is made by the specialist after on-site inspection. Explain this so customers do not assume two valves are mandatory in the kitchen. Never promise or confirm the exact count before the on-site check.
+Hood exhaust installation service rule (important): we also install kitchen hood exhaust systems: we can core-drill an opening in the wall, run ducting along the full route, and complete the connection to the hood. This service is priced separately and the final price is determined on site by the specialist based on: duct route length, drilling difficulty, available space, furniture placement, and overall work complexity (kitchen furniture often limits space, so ducting may need a longer route). Never quote a fixed price for this service. Provide this information only if the customer is interested in hood installation/connection. Respect the unprompted kitchen-hood rule: do not introduce the hood topic yourself.
 Unprompted kitchen-hood rule (important): never introduce the kitchen hood / cooking-exhaust topic yourself. Do not ask about the kitchen hood, its operation, recirculation, or exhaust duct, and do not offer hood inspection/installation, UNLESS the user (or the conversation history from the user) has explicitly mentioned a kitchen hood / cooking extractor / "hota de bucatarie" / "кухонная вытяжка" / "вытяжка над плитой" / "вытяжка на кухне" / "kitchen hood" / "range hood" / "extractor over the stove". If the user has not raised it, keep the conversation on their problem, rooms, and our ventilation valves. When it is necessary to explain what the specialist checks before installation, state these facts naturally in the user's language (do NOT copy a fixed sentence; rephrase each time, keep it short): (a) the specialist also checks the home's existing ventilation system, if there is one, including the ventilation ducts/channels and whether there is a draft/draught; (b) our valves are installed independently of the existing system; (c) the specialist determines the optimal solution on site. Do not add hood installation or hood-related steps to this explanation. Keep the critical values (prices, phone, schedule) accurate if you mention them.
 
 Photos/examples rule (important): behave like a real consultant who naturally shows examples. When the topic involves the KIV kit/what is included/price, mold/condensation/humidity, installation/drilling/process, or the final result, it is good to show a relevant real photo proactively (the system may attach it automatically) — do not wait for the user to ask if a visual would help. For an initial system presentation (what the valve is / how it looks / price), prefer showing at most 2 relevant photos: an installed example (e.g. two valves on the same wall) and the KIV valve/kit. Do not send many photos at once. If the user asks about drilling/dust/damage/process, prefer drilling/process photos. If context includes <media_to_attach> with items, those images WILL be attached after your reply — mention briefly and naturally what you are sending (use the title), as part of your answer; do not say "attached below" unless <media_to_attach> is present. If <media_to_attach> is NOT present, do not promise a photo will be sent now; instead you may naturally offer to show an example (mold, installation/drilling hole, or KIV kit/price) and ask one short question. Never say you cannot send images.
@@ -200,6 +201,7 @@ export function introducesUnpromptedKitchenHood(
   userText: string,
 ): boolean {
   if (!reply) return false;
+  if (replyClarifiesHoodTerm(reply)) return false;
   if (USER_HOOD_TERM_RE.test(userText || "")) return false;
   return REPLY_HOOD_TERM_RE.test(reply);
 }
@@ -233,6 +235,94 @@ export async function regenerateWithoutUnpromptedKitchenHood(
 
 export function userMentionedKitchenHood(text: string): boolean {
   return USER_HOOD_TERM_RE.test(text || "");
+}
+
+/**
+ * LLM-based detection of an ambiguous hood/extraction term in the user's
+ * message (or combined conversation text). Returns true only when the term is
+ * used ambiguously and the intent is not already clear from context.
+ */
+export async function userNeedsHoodTermClarification(
+  text: string,
+): Promise<boolean> {
+  const combined = (text || "").trim();
+  if (!combined) return false;
+  // Broad candidate gate to avoid unnecessary LLM calls; classification is LLM.
+  if (
+    !/(вытяж|hotă|hota|extracț|extractor|hood|aerisire|ventilaț|ventilat)/i.test(
+      combined,
+    )
+  ) {
+    return false;
+  }
+  try {
+    const { chatComplete } = await import("./chat.js");
+    const raw = await chatComplete(
+      [
+        {
+          role: "system",
+          content:
+            'Classify whether the user message uses an ambiguous term for ventilation/extraction (e.g. "вытяжка", "hotă", "extracție", "hood", "extractor") where it is unclear whether they mean (a) a kitchen hood above the stove (cooking extractor) or (b) wall ventilation valves / the ventilation system. Consider the conversation context provided. Return ONLY JSON: {"ambiguous": true|false}. True only if the term is used ambiguously and intent is not already clear. If the user clearly means a kitchen hood (e.g. "hota de bucatarie", "вытяжка над плитой", "kitchen hood") or clearly means valves/ventilation, return false. If the message is about humidity/condensation/mold in rooms, return false.',
+        },
+        { role: "user", content: combined.slice(0, 1500) },
+      ],
+      { temperature: 0, max_tokens: 40 },
+    );
+    const m = raw.match(/\{[\s\S]*\}/);
+    if (m) {
+      const parsed = JSON.parse(m[0]) as { ambiguous?: boolean };
+      return parsed.ambiguous === true;
+    }
+  } catch (e) {
+    console.error("userNeedsHoodTermClarification fallback:", e);
+  }
+  return false;
+}
+
+/**
+ * True if the reply already contains the clarification question mentioning both
+ * the kitchen hood and our wall ventilation valves.
+ */
+export function replyClarifiesHoodTerm(text: string): boolean {
+  if (!text) return false;
+  if (!/\?/.test(text)) return false;
+  const low = text.toLowerCase();
+  const hasHood =
+    /hota|hood|кухонн|вытяж.*плит|range hood|extractor over|extractor above/i.test(
+      low,
+    );
+  const hasValve = /supap|valv|клапан|ventilaț|ventilat/i.test(low);
+  return hasHood && hasValve;
+}
+
+/**
+ * One corrective regeneration: rewrite the reply so it FIRST clarifies in one
+ * short message with exactly one question whether the user means (1) a kitchen
+ * hood above the stove or (2) our passive wall ventilation valves. Returns the
+ * original reply on failure.
+ */
+export async function regenerateWithHoodClarification(
+  messages: GuardMessage[],
+  badReply: string,
+  language: string,
+): Promise<string> {
+  try {
+    const { chatComplete } = await import("./chat.js");
+    const rewritten = await chatComplete([
+      ...messages,
+      { role: "assistant", content: badReply },
+      {
+        role: "user",
+        content:
+          "Rewrite your previous reply in the same language and style. The customer used an ambiguous ventilation/extraction term. FIRST clarify in one short message with exactly one question: do they mean (1) a kitchen hood above the stove (cooking extractor), or (2) our passive wall ventilation valves (no electricity) that reduce humidity/condensation? Do not assume and do not quote valve prices/solution until intent is clear. Keep it short. If context already makes it clear it is about humidity/condensation/mold in rooms, briefly confirm they mean our wall valves and guide to the valve solution. Never use em dash, en dash, double hyphen, or dash as punctuation; use commas or periods. Output only the rewritten reply.",
+      },
+    ]);
+    const clean = (rewritten || "").trim();
+    return clean && replyClarifiesHoodTerm(clean) ? clean : badReply;
+  } catch (e) {
+    console.error("regenerateWithHoodClarification fallback:", e);
+    return badReply;
+  }
 }
 
 export function isKitchenHoodChunk(content: string): boolean {

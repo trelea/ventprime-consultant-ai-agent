@@ -10,6 +10,7 @@ Vindem și instalăm la cheie sisteme de ventilație naturală pentru apartament
 - Valva de admisie se montează lângă calorifer: iarna aerul care intră se amestecă cu aerul cald de la caloriferul pornit.
 - A doua valvă se montează mai sus pentru evacuarea aerului umed.
 - Cu valvele deschise și în prezența tirajului natural, admisia și evacuarea au loc simultan.
+- În bucătărie, de regulă instalăm o singură supapă (nu două): depinde de funcționarea canalului central de ventilație și a hotei; specialiștii verifică la fața locului.
 - Reglaj: poziția 0 = închis, 1–3 = parțial deschis, 4 = complet deschis. Valva de sus se reglează cu șnururi.
 - Schimbul regulat de aer ajută la reducerea umidității, condensului și riscului de reapariție a mucegaiului. Suprafețele afectate de mucegai necesită tratare separată.
 - Dacă peretele se umezește după ploaie, trebuie identificată sursa apei.
@@ -45,6 +46,8 @@ Vindem și instalăm la cheie sisteme de ventilație naturală pentru apartament
 - Putem verifica instalația, monta hota, executa carotarea și instala tubul de evacuare spre exterior sau spre un canal adecvat (specialistul verifică dacă racordarea la canal este posibilă).
 - Hota captează aburul în timpul gătitului; valvele asigură schimbul general de aer. Ambele lucrări pot fi incluse în aceeași cerere.
 - Lucrările la hotă se estimează separat.
+- Oferim și instalarea sistemelor de evacuare pentru hote de bucătărie: executăm gaura în perete, montăm tubulatura pe tot traseul și realizăm racordarea completă la hotă.
+- Acest serviciu se calculează separat; prețul se stabilește la fața locului, în funcție de: lungimea traseului tubulaturii, dificultatea executării găurii în perete, spațiul disponibil pentru montaj, amplasarea mobilierului și complexitatea lucrării. Mobilierul din bucătărie limitează adesea spațiul, iar tubulatura trebuie montată pe o distanță mai mare. Costul final este stabilit de meșteri după evaluarea condițiilor la fața locului.
 
 ## Valve sau recuperator
 

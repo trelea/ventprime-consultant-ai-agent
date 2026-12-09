@@ -11,6 +11,9 @@ import {
   userMentionedKitchenHood,
   isKitchenHoodChunk,
   normalizeDashes,
+  userNeedsHoodTermClarification,
+  replyClarifiesHoodTerm,
+  regenerateWithHoodClarification,
 } from "./prompts.js";
 import {
   normalizeContactLinks,
@@ -215,6 +218,12 @@ If you still need one missing detail to proceed with an active capture, end with
       .filter((m: any) => m?.role === "user")
       .map((m: any) => String(m?.content ?? "")),
   ].join(" ");
+  if (
+    (await userNeedsHoodTermClarification(hoodUserTextGuardLR)) &&
+    !replyClarifiesHoodTerm(reply)
+  ) {
+    reply = await regenerateWithHoodClarification(messages, reply, language);
+  }
   if (introducesUnpromptedKitchenHood(reply, hoodUserTextGuardLR)) {
     reply = await regenerateWithoutUnpromptedKitchenHood(
       messages,
