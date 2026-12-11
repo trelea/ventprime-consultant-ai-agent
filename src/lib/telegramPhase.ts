@@ -5,9 +5,14 @@ import { errInfo } from "./utils.js";
 import {
   sendTelegramMessage,
   editTelegramMessage,
+  sendTelegramPhoto,
+  sendTelegramMediaGroup,
+  sendTelegramDocument,
   isTelegramEnabled,
   isTelegramMessageNotFoundError,
 } from "./telegram.js";
+import { getIncomingObjectBytes } from "./storage.js";
+import { objectKeyForHash } from "./incomingMedia.js";
 import {
   appendConversationSummarySection,
   conversationSummaryHeading,
@@ -24,6 +29,7 @@ type LeadRow = {
   language: string | null;
   customer_profile_name: string | null;
   intent: string;
+  session_id: number | null;
   full_name: string;
   phone: string;
   // Quality data (verdict/score/reasons/signals, phone_normalized,
@@ -51,6 +57,331 @@ function leadLanguageName(lang: string | null | undefined): string {
   if (lang === "ru") return "Russian";
   if (lang === "en") return "English";
   return "Romanian";
+}
+
+// --- Client photos (images only) attached to the lead notification --------
+// Photos live in R2 under incoming-media/<sha256> (see incomingMedia.ts);
+// sending them means uploading the bytes to Telegram. telegram_sent_at on
+// chat_message_media marks each row as handled, so lead updates/edits/cron
+// retries never resend a photo. Rows whose bytes are gone (R2 purged after
+// 90 days, or the upload to R2 failed at receive time) are stamped as
+// resolved without a message_id — terminal, logged, never retried.
+const TELEGRAM_PHOTO_MAX_BYTES = 10_000_000;
+
+interface LeadImageRow {
+  id: number;
+  content_hash: string | null;
+  mime_type: string | null;
+  status: string;
+}
+
+interface ReadyLeadImage {
+  rowIds: number[];
+  bytes: Uint8Array;
+  filename: string;
+  contentType: string;
+}
+
+async function resolveLeadSessionId(
+  lead: LeadRow,
+): Promise<number | null> {
+  if (lead.session_id != null) return Number(lead.session_id);
+  const row = await db
+    .selectFrom("chat_sessions")
+    .select("id")
+    .where("session_key", "=", lead.session_key)
+    .executeTakeFirst();
+  return row ? Number(row.id) : null;
+}
+
+async function countLeadImages(sessionDbId: number): Promise<number> {
+  const rows = await db
+    .selectFrom("chat_message_media")
+    .select("id")
+    .where("session_id", "=", sessionDbId)
+    .where("media_type", "=", "image")
+    .where("content_hash", "is not", null)
+    .execute();
+  return rows.length;
+}
+
+function photoExtension(mimeType: string | null): string {
+  switch ((mimeType || "").toLowerCase()) {
+    case "image/png":
+      return "png";
+    case "image/webp":
+      return "webp";
+    case "image/gif":
+      return "gif";
+    case "image/bmp":
+      return "bmp";
+    default:
+      return "jpg";
+  }
+}
+
+async function markLeadImages(
+  rowIds: number[],
+  atIso: string,
+  messageId: string | null,
+): Promise<void> {
+  if (rowIds.length === 0) return;
+  await db
+    .updateTable("chat_message_media")
+    .set({
+      telegram_sent_at: atIso,
+      telegram_message_id: messageId,
+      updated_at: atIso,
+    } as any)
+    .where("id", "in", rowIds)
+    .execute();
+}
+
+/**
+ * Upload every not-yet-sent client image of the lead's session to Telegram:
+ * albums of up to 10 (single photo via sendPhoto), photos over Telegram's
+ * 10MB photo limit as documents, in original order. Identical bytes sent
+ * twice in one session are uploaded once (all duplicate rows marked).
+ * Returns the number of distinct photos delivered. Throws on a Telegram
+ * upload failure so the caller releases the lead claim and a later pass
+ * retries only the still-unsent photos.
+ */
+export async function sendUnsentLeadImages(
+  lead: LeadRow,
+  opts?: { replyToMessageId?: string | null },
+): Promise<number> {
+  const sessionDbId = await resolveLeadSessionId(lead);
+  if (!sessionDbId) return 0;
+  const replyToMessageId = opts?.replyToMessageId ?? null;
+
+  // Hash-less rows (download failed / never archived) can never be sent.
+  const resolvedAt = new Date().toISOString();
+  await db
+    .updateTable("chat_message_media")
+    .set({ telegram_sent_at: resolvedAt, updated_at: resolvedAt } as any)
+    .where("session_id", "=", sessionDbId)
+    .where("media_type", "=", "image")
+    .where("telegram_sent_at", "is", null)
+    .where("content_hash", "is", null)
+    .execute()
+    .catch((e) =>
+      console.warn("[TelegramPhase] resolve hash-less images failed", {
+        leadId: lead.id,
+        ...errInfo(e),
+      }),
+    );
+
+  const rows = (await db
+    .selectFrom("chat_message_media")
+    .select(["id", "content_hash", "mime_type", "status"])
+    .where("session_id", "=", sessionDbId)
+    .where("media_type", "=", "image")
+    .where("telegram_sent_at", "is", null)
+    .where("content_hash", "is not", null)
+    .where("status", "!=", "pending")
+    .orderBy("id", "asc")
+    .execute()) as unknown as LeadImageRow[];
+  if (rows.length === 0) return 0;
+
+  // Dedupe identical bytes within the session, keep first-seen order.
+  const byHash = new Map<string, LeadImageRow[]>();
+  for (const row of rows) {
+    const hash = row.content_hash as string;
+    const group = byHash.get(hash);
+    if (group) group.push(row);
+    else byHash.set(hash, [row]);
+  }
+
+  const ready: ReadyLeadImage[] = [];
+  for (const [hash, group] of byHash) {
+    let bytes: Uint8Array | null;
+    try {
+      bytes = await getIncomingObjectBytes(objectKeyForHash(hash));
+    } catch (e) {
+      // Transient storage error: leave unsent for a later pass.
+      console.warn("[TelegramPhase] photo bytes fetch failed, skipping", {
+        leadId: lead.id,
+        mediaId: group[0].id,
+        ...errInfo(e),
+      });
+      continue;
+    }
+    if (!bytes || bytes.length === 0) {
+      console.warn("[TelegramPhase] photo bytes missing in R2, resolving", {
+        leadId: lead.id,
+        mediaId: group[0].id,
+      });
+      await markLeadImages(
+        group.map((r) => r.id),
+        new Date().toISOString(),
+        null,
+      ).catch(() => {});
+      continue;
+    }
+    const rep = group[0];
+    ready.push({
+      rowIds: group.map((r) => r.id),
+      bytes,
+      filename: `photo-${rep.id}.${photoExtension(rep.mime_type)}`,
+      contentType: rep.mime_type || "image/jpeg",
+    });
+  }
+  if (ready.length === 0) return 0;
+
+  const caption = `📷 Fotografii client — Lead #${lead.id}\n${lead.full_name} • ${lead.phone}`;
+
+  let sent = 0;
+  const sendAsDocuments = async (
+    items: ReadyLeadImage[],
+  ): Promise<number> => {
+    let ok = 0;
+    let firstErr: unknown = null;
+    for (const item of items) {
+      try {
+        const mid = await sendTelegramDocument(
+          { bytes: item.bytes, filename: item.filename, contentType: item.contentType },
+          { caption, replyToMessageId },
+        );
+        await markLeadImages(item.rowIds, new Date().toISOString(), mid);
+        ok++;
+      } catch (e) {
+        if (!firstErr) firstErr = e;
+        console.error("[TelegramPhase] photo document fallback failed", {
+          leadId: lead.id,
+          mediaId: item.rowIds[0],
+          ...errInfo(e),
+        });
+      }
+    }
+    if (firstErr) throw firstErr;
+    return ok;
+  };
+
+  const flushAlbum = async (items: ReadyLeadImage[]): Promise<void> => {
+    if (items.length === 0) return;
+    try {
+      if (items.length === 1) {
+        const item = items[0];
+        const mid = await sendTelegramPhoto(
+          { bytes: item.bytes, filename: item.filename, contentType: item.contentType },
+          { caption, replyToMessageId },
+        );
+        await markLeadImages(item.rowIds, new Date().toISOString(), mid);
+      } else {
+        const mids = await sendTelegramMediaGroup(
+          items.map((item) => ({
+            bytes: item.bytes,
+            filename: item.filename,
+            contentType: item.contentType,
+          })),
+          { caption, replyToMessageId },
+        );
+        for (let i = 0; i < items.length; i++) {
+          await markLeadImages(
+            items[i].rowIds,
+            new Date().toISOString(),
+            mids[i] || null,
+          );
+        }
+      }
+      sent += items.length;
+    } catch (e) {
+      console.warn("[TelegramPhase] photo album failed, trying documents", {
+        leadId: lead.id,
+        count: items.length,
+        ...errInfo(e),
+      });
+      sent += await sendAsDocuments(items);
+    }
+  };
+
+  let buffer: ReadyLeadImage[] = [];
+  for (const item of ready) {
+    if (item.bytes.length > TELEGRAM_PHOTO_MAX_BYTES) {
+      await flushAlbum(buffer);
+      buffer = [];
+      sent += await sendAsDocuments([item]);
+      continue;
+    }
+    buffer.push(item);
+    if (buffer.length === 10) {
+      await flushAlbum(buffer);
+      buffer = [];
+    }
+  }
+  await flushAlbum(buffer);
+  console.log("[TelegramPhase] lead photos sent", {
+    leadId: lead.id,
+    sent,
+  });
+  return sent;
+}
+
+/**
+ * Late-photo follow-up: a photo arrived in a session whose lead was already
+ * sent to Telegram. Re-queue the lead so the next pass edits the text (photo
+ * count) and uploads only the new photo as a reply to the lead message.
+ * No-op when the lead's Telegram message has not been sent yet — the normal
+ * queue trigger will include the photo.
+ */
+export async function requeueLeadTelegramForSessionDbId(
+  sessionDbId: number,
+): Promise<boolean> {
+  const lead = await db
+    .selectFrom("lead_submissions")
+    .select(["id", "telegram_message_id"])
+    .where("session_id", "=", sessionDbId)
+    .orderBy("id", "desc")
+    .limit(1)
+    .executeTakeFirst();
+  if (!lead?.id || !lead.telegram_message_id) return false;
+  await resetTelegramPhase(Number(lead.id));
+  await processTelegramPhaseQueue(3).catch((e) =>
+    console.error("[TelegramPhase] late-photo pass failed", errInfo(e)),
+  );
+  return true;
+}
+
+/**
+ * Cron safety net: leads already marked done whose session gained an unsent
+ * image (e.g. the late-photo hook was missed) are reset to pending so the
+ * next queue pass delivers the photo.
+ */
+export async function requeueLeadsWithUnsentImages(
+  limit = 10,
+): Promise<number> {
+  const mediaRows = await db
+    .selectFrom("chat_message_media")
+    .select("session_id")
+    .where("media_type", "=", "image")
+    .where("telegram_sent_at", "is", null)
+    .where("content_hash", "is not", null)
+    .where("status", "!=", "pending")
+    .limit(200)
+    .execute()
+    .catch((e) => {
+      console.warn("[TelegramPhase] unsent-image sweep failed", errInfo(e));
+      return [] as { session_id: number }[];
+    });
+  const sessionIds = [...new Set(mediaRows.map((r) => Number(r.session_id)))];
+  if (sessionIds.length === 0) return 0;
+  const leads = await db
+    .selectFrom("lead_submissions")
+    .select(["id"])
+    .where("session_id", "in", sessionIds)
+    .where("telegram_phase_submitted", "=", 1)
+    .where("telegram_message_id", "is not", null)
+    .limit(limit)
+    .execute();
+  for (const lead of leads) {
+    await resetTelegramPhase(Number(lead.id));
+  }
+  if (leads.length > 0) {
+    console.log("[TelegramPhase] requeued leads with unsent photos", {
+      count: leads.length,
+    });
+  }
+  return leads.length;
 }
 
 export async function summarizeLeadForTelegram(
@@ -235,6 +566,30 @@ async function releaseClaim(leadId: number, claimedAt: string): Promise<void> {
   }
 }
 
+/**
+ * Unconditional claim release for the completion-check failure path: the row
+ * changed under our claim (updated_at != claimedAt), so releaseClaim's
+ * updated_at guard would no-op and leave telegram_phase_submitted stuck at
+ * 2 (never picked up again — pending only selects 0/null). Force it back to
+ * pending regardless of the current updated_at; the next pass reprocesses
+ * with the fresh row. Harmless when the external change already reset it.
+ */
+async function forceReleaseClaim(leadId: number): Promise<void> {
+  try {
+    await db
+      .updateTable("lead_submissions")
+      .set({ telegram_phase_submitted: 0 } as any)
+      .where("id", "=", leadId)
+      .where("telegram_phase_submitted", "=", 2)
+      .execute();
+  } catch (e) {
+    console.error("[TelegramPhase] force release claim failed", {
+      leadId,
+      ...errInfo(e),
+    });
+  }
+}
+
 export async function processTelegramPhaseQueue(
   limit = 5,
 ): Promise<{ processed: number; sent: number; failed: number }> {
@@ -278,7 +633,21 @@ export async function processTelegramPhaseQueue(
         eventType === "insert" || !hasExistingMessage
           ? "🆕 Новый лид"
           : "✏️ Лид обновлён";
-      const text = `${header} #${lead.id}\n\n${summary}`;
+      // Deterministic photo-count line (photos themselves follow as replies
+      // below); on a late photo this line changes, so the edit bumps it.
+      let photoCount = 0;
+      try {
+        const sessionDbId = await resolveLeadSessionId(lead);
+        if (sessionDbId) photoCount = await countLeadImages(sessionDbId);
+      } catch (e) {
+        console.warn("[TelegramPhase] photo count failed", {
+          leadId: lead.id,
+          ...errInfo(e),
+        });
+      }
+      const text = `${header} #${lead.id}\n\n${summary}${
+        photoCount > 0 ? `\n\n📷 Fotografii client: ${photoCount}` : ""
+      }`;
 
       let messageId: string | null = lead.telegram_message_id ?? null;
       // Persist a freshly sent message id immediately, so a crash/failure
@@ -330,6 +699,16 @@ export async function processTelegramPhaseQueue(
         delivered = true;
       }
 
+      // Client photos follow the text as replies to the lead message. Only
+      // unsent rows are uploaded (telegram_sent_at), so edits/retries never
+      // duplicate them. A photo failure rethrows: the claim is released and
+      // a later pass retries just the still-unsent photos (the text edit is
+      // idempotent / "not modified" is treated as success). Skipped when the
+      // text could not be delivered at all (terminal edit-not-found).
+      if (delivered) {
+        await sendUnsentLeadImages(lead, { replyToMessageId: messageId });
+      }
+
       // Complete only if nobody touched the row while we were processing
       // (updated_at still equals our claim stamp). Otherwise release the
       // claim so the next run reprocesses with the fresh row.
@@ -346,7 +725,7 @@ export async function processTelegramPhaseQueue(
         .returning("id")
         .executeTakeFirst();
       if (!completed) {
-        await releaseClaim(lead.id, claimedAt);
+        await forceReleaseClaim(lead.id);
         continue;
       }
       if (delivered) result.sent++;

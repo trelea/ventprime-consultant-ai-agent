@@ -15,7 +15,7 @@ export default {
     (globalThis as any).process = { env, cwd: () => "." };
     const [
       { resetDb },
-      { processTelegramPhaseQueue },
+      { processTelegramPhaseQueue, requeueLeadsWithUnsentImages },
       { purgeExpiredIncomingMedia },
     ] = await Promise.all([
       import("./db.js"),
@@ -25,6 +25,11 @@ export default {
     resetDb();
     ctx.waitUntil(
       (async () => {
+        // Safety net: a photo that arrived after its lead was already sent
+        // to Telegram requeues the lead, then the normal queue delivers it.
+        await requeueLeadsWithUnsentImages(10).catch((e) =>
+          console.error("[TelegramPhase] unsent-photo sweep failed", e),
+        );
         await processTelegramPhaseQueue(10).catch((e) =>
           console.error("[TelegramPhase] scheduled run failed", e),
         );

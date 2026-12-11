@@ -63,6 +63,10 @@ export interface Database {
     height: number | null;
     status: Generated<string>;
     error: string | null;
+    // Telegram delivery of this client photo (see telegramPhase.ts); null
+    // until the photo was uploaded to the staff chat or resolved undeliverable.
+    telegram_sent_at: string | null;
+    telegram_message_id: string | null;
     created_at: Generated<string>;
     updated_at: Generated<string>;
   };

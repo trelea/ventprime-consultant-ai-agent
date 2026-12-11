@@ -95,6 +95,58 @@ export async function getIncomingObject(
   }
 }
 
+/**
+ * Whole-object bytes for upload-onward (e.g. Telegram sendPhoto). Returns
+ * null when storage is not configured or the object does not exist.
+ * The AWS SDK body exposes transformToByteArray() on both Node and
+ * Workers; fall back to stream readers for runtimes that only hand us a
+ * web ReadableStream or an async-iterable Node stream.
+ */
+export async function getIncomingObjectBytes(
+  key: string,
+): Promise<Uint8Array | null> {
+  const obj = await getIncomingObject(key);
+  if (!obj?.body) return null;
+  const body: any = obj.body;
+  if (typeof body.transformToByteArray === "function") {
+    return (await body.transformToByteArray()) as Uint8Array;
+  }
+  if (typeof body.getReader === "function") {
+    const reader = body.getReader();
+    const chunks: Uint8Array[] = [];
+    let total = 0;
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (value) {
+        chunks.push(value);
+        total += value.length;
+      }
+    }
+    const out = new Uint8Array(total);
+    let offset = 0;
+    for (const chunk of chunks) {
+      out.set(chunk, offset);
+      offset += chunk.length;
+    }
+    return out;
+  }
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  for await (const chunk of body) {
+    const buf = chunk instanceof Uint8Array ? chunk : new Uint8Array(chunk);
+    chunks.push(buf);
+    total += buf.length;
+  }
+  const out = new Uint8Array(total);
+  let offset = 0;
+  for (const chunk of chunks) {
+    out.set(chunk, offset);
+    offset += chunk.length;
+  }
+  return out;
+}
+
 export async function deleteIncomingObject(key: string): Promise<void> {
   const b = getIncomingBucket();
   if (!b) return;

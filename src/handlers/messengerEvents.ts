@@ -39,6 +39,7 @@ import {
   getTurnCoordinator,
   type TurnCoordinator,
 } from "../state/messengerState.js";
+import { requeueLeadTelegramForSessionDbId } from "../lib/telegramPhase.js";
 // Side-effect import: registers the turn fire handler with the coordinator.
 import "./messengerBuffer.js";
 import { handleLeadCaptureTurn } from "./messengerLeadCapture.js";
@@ -502,6 +503,21 @@ export async function handleMessengerEvent(
             }
           }
           mediaCountForLimit = transcripts.length + mediaBlocks.length;
+          // Late-photo follow-up: if this session's lead was already sent
+          // to Telegram, re-queue it so the new photo follows as a reply.
+          // Fires for any image seen (bytes are archived before vision, so
+          // even a vision-failed photo may be deliverable); the queue/send
+          // path itself decides what is still unsent. No-op when no lead
+          // Telegram message exists yet.
+          if (imageSeen > 0 && numericSessionId) {
+            void requeueLeadTelegramForSessionDbId(numericSessionId).catch(
+              (e) =>
+                console.error(
+                  "[TelegramPhase] late-photo requeue failed",
+                  errInfo(e),
+                ),
+            );
+          }
           if (transcripts.length > 0 || mediaBlocks.length > 0) {
             effectiveText = [effectiveText, ...transcripts, ...mediaBlocks]
               .filter(Boolean)
