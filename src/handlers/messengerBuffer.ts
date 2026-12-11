@@ -5,7 +5,6 @@ import { embedText } from "../lib/embeddings.js";
 import { chatComplete, type ChatMessage } from "../lib/chat.js";
 import { retrieveTopK } from "../retrieval.js";
 import {
-  buildSystemRules,
   detectLanguageSmart,
   asksAboutWindowType,
   regenerateWithoutWindowTypeQuestion,
@@ -18,6 +17,11 @@ import {
   replyClarifiesHoodTerm,
   regenerateWithHoodClarification,
 } from "../lib/prompts.js";
+// Direct import (bypasses the prompts.ts re-export barrel).
+import {
+  buildRuleBlocks,
+  buildSessionFacts,
+} from "../lib/prompt-rules/index.js";
 import { chunkReply } from "../lib/messageChunking.js";
 import {
   decideMessageStyle,
@@ -45,9 +49,10 @@ import {
 } from "../lib/messengerSend.js";
 import {
   detectLeadIntent,
+  intentChoiceQuickReplies,
+  isIntentChoiceOffer,
   startLeadCapture,
   promptForStep,
-  getScheduleContext,
   isLateContactComplaint,
   buildLateContactReply,
   type LeadIntent,
@@ -56,11 +61,10 @@ import { extractLeadFields } from "../lib/leadExtract.js";
 import {
   extractPreferredInstallSchedule,
   looksLikeSchedulePreference,
-  buildScheduleClarifyMessage,
+  formatScheduleForHuman,
   buildScheduleSavedMessage,
   buildScheduleUpdatedMessage,
   buildScheduleNoPreferenceMessage,
-  mergeScheduleWithSaved,
 } from "../lib/leadSchedule.js";
 import { decideLeadIntentFallback } from "../lib/leadIntentDecision.js";
 import { getMediaCandidates } from "../lib/media.js";
@@ -87,11 +91,6 @@ import {
   updateLeadSubmissionSchedule,
   updateLeadSubmission,
 } from "../lib/leadSubmission.js";
-import {
-  getPendingSchedule,
-  setPendingSchedule,
-  clearPendingSchedule,
-} from "../lib/pendingSchedule.js";
 import { handleLeadCaptureTurn } from "./messengerLeadCapture.js";
 export async function processMessengerBuffer(psid: string): Promise<void> {
   const buf = msgBuffers.get(psid);
@@ -219,10 +218,17 @@ export async function processMessengerBuffer(psid: string): Promise<void> {
     }
 
     // Post-submit data correction: user may correct name/phone/address/rooms after submission.
-    if (leadSubmitted && !activeCapture && latestLead && !looksLikeQuestion(cleaned)) {
+    if (
+      leadSubmitted &&
+      !activeCapture &&
+      latestLead &&
+      !looksLikeQuestion(cleaned)
+    ) {
       try {
         const langCorr = await detectLanguageSmart(cleaned);
-        const langNorm = (langCorr === "ru" || langCorr === "en" ? langCorr : "ro") as "ro" | "ru" | "en";
+        const langNorm = (
+          langCorr === "ru" || langCorr === "en" ? langCorr : "ro"
+        ) as "ro" | "ru" | "en";
         const extracted = await extractLeadFields({
           intent: (latestLead.intent === "installation_request"
             ? "installation_request"
@@ -237,6 +243,43 @@ export async function processMessengerBuffer(psid: string): Promise<void> {
           !!f.location_address ||
           typeof f.affected_rooms_count === "number";
         if (hasCorrection) {
+          // A preferred day volunteered in the same message ("săptămâna
+          // viitoare, 3 camere") is stored on the SAME request too, as
+          // flexibly as written — no clarification, no new request.
+          let scheduleFields: {
+            date?: string | null;
+            weekday?: string | null;
+            time?: string | null;
+            notes?: string | null;
+          } = {};
+          if (
+            latestLead.intent === "installation_request" &&
+            looksLikeSchedulePreference(cleaned)
+          ) {
+            try {
+              const sr = await extractPreferredInstallSchedule({
+                messages: [cleaned],
+                lang: langNorm,
+              });
+              if (sr.status === "valid" || sr.status === "partial") {
+                scheduleFields = {
+                  date: sr.date ?? undefined,
+                  weekday: sr.weekday ?? undefined,
+                  time: sr.time ?? undefined,
+                  notes: sr.notes ?? undefined,
+                };
+              } else if (sr.status === "no_preference") {
+                scheduleFields = { notes: sr.notes || "fara preferinta" };
+              }
+              // invalid / not_schedule: ignore silently (optional field)
+            } catch (e) {
+              console.error("[Lead] correction schedule capture failed", {
+                psid: maskPsid(psid),
+                sessionId,
+                ...errInfo(e),
+              });
+            }
+          }
           await updateLeadSubmission({
             sessionKey: sessionId,
             leadSubmissionId: latestLead.id,
@@ -244,6 +287,7 @@ export async function processMessengerBuffer(psid: string): Promise<void> {
             phone: f.phone ?? undefined,
             address: f.location_address ?? undefined,
             affected_rooms_count: f.affected_rooms_count ?? undefined,
+            ...scheduleFields,
           });
           const reply =
             langNorm === "ru"
@@ -252,27 +296,42 @@ export async function processMessengerBuffer(psid: string): Promise<void> {
                 ? "Done, I've updated your request details. Our specialist will contact you by phone."
                 : "Gata, am actualizat datele solicitării. Specialistul vă va contacta telefonic.";
           await appendMessage(sessionId, "user", cleaned, null).catch(() => {});
-          await appendMessage(sessionId, "assistant", reply, process.env.CHAT_MODEL || null).catch(() => {});
+          await appendMessage(
+            sessionId,
+            "assistant",
+            reply,
+            process.env.CHAT_MODEL || null,
+          ).catch(() => {});
           await sendTextMessage(psid, reply).catch((e) =>
-            console.error("[Lead] correction reply failed", { psid: maskPsid(psid), sessionId, ...errInfo(e) }),
+            console.error("[Lead] correction reply failed", {
+              psid: maskPsid(psid),
+              sessionId,
+              ...errInfo(e),
+            }),
           );
           return;
         }
       } catch (e) {
-        console.error("[Lead] correction detection failed", { psid: maskPsid(psid), sessionId, ...errInfo(e) });
+        console.error("[Lead] correction detection failed", {
+          psid: maskPsid(psid),
+          sessionId,
+          ...errInfo(e),
+        });
       }
     }
 
-    // Post-submit installation schedule preference: update existing lead, no new lead, no personal data re-ask.
+    // Post-submit preferred day: only when the customer volunteers one.
+    // Stored on the existing lead as flexibly as written (a relative day
+    // without time is complete). No pending state, no clarification, no
+    // insistence: invalid/not_schedule falls through to normal conversation.
     if (
       leadSubmitted &&
       !activeCapture &&
       latestLead &&
-      latestLead.intent === "installation_request"
+      latestLead.intent === "installation_request" &&
+      looksLikeSchedulePreference(cleaned)
     ) {
-      const pendingSchedule = getPendingSchedule(sessionId);
-      const scheduleLike = looksLikeSchedulePreference(cleaned);
-      if (pendingSchedule || scheduleLike) {
+      try {
         const languageSched = await detectLanguageSmart(cleaned);
         const langSched = (
           languageSched === "ru" || languageSched === "en"
@@ -280,7 +339,9 @@ export async function processMessengerBuffer(psid: string): Promise<void> {
             : "ro"
         ) as "ro" | "ru" | "en";
         const existingSchedule =
-          latestLead.preferred_install_date || latestLead.preferred_install_time
+          latestLead.preferred_install_date ||
+          latestLead.preferred_install_weekday ||
+          latestLead.preferred_install_time
             ? {
                 date: latestLead.preferred_install_date,
                 weekday: latestLead.preferred_install_weekday,
@@ -296,112 +357,102 @@ export async function processMessengerBuffer(psid: string): Promise<void> {
           ]
             .filter(Boolean)
             .join(" ");
-          contextMessages.push(`[Programare preferată deja salvată: ${parts}]`);
+          contextMessages.push(`[Preferință deja salvată: ${parts}]`);
         }
-        const rawMessages = [
-          ...(pendingSchedule?.rawMessages || []),
-          cleaned,
-        ].slice(-8);
-        const scheduleResultRaw = await extractPreferredInstallSchedule({
-          messages: [...contextMessages, ...rawMessages],
+        const scheduleResult = await extractPreferredInstallSchedule({
+          messages: [...contextMessages, cleaned],
           lang: langSched,
         });
-        let scheduleResult = scheduleResultRaw;
+
+        let replySched = "";
         if (
-          scheduleResult.status === "partial" ||
-          scheduleResult.status === "invalid"
+          scheduleResult.status === "valid" ||
+          scheduleResult.status === "partial"
         ) {
-          const merged = mergeScheduleWithSaved(
-            scheduleResult,
-            existingSchedule,
-          );
-          if (merged) scheduleResult = merged;
-        }
-
-        if (scheduleResult.status === "not_schedule") {
-          // Not a schedule message (LLM decided). If we were waiting, clear state and fall through.
-          if (pendingSchedule) clearPendingSchedule(sessionId);
-          // fall through to normal flow
-        } else {
-          let replySched = "";
-          if (scheduleResult.status === "valid") {
-            const hadExisting = !!(
-              latestLead.preferred_install_date ||
-              latestLead.preferred_install_time
-            );
-            await updateLeadSubmissionSchedule({
+          const hasUsable =
+            scheduleResult.date ||
+            scheduleResult.weekday ||
+            scheduleResult.time ||
+            scheduleResult.notes;
+          if (hasUsable) {
+            await updateLeadSubmission({
               sessionKey: sessionId,
               leadSubmissionId: latestLead.id,
-              date: scheduleResult.date,
-              weekday: scheduleResult.weekday,
-              time: scheduleResult.time,
-              notes: scheduleResult.notes,
+              date: scheduleResult.date ?? undefined,
+              weekday: scheduleResult.weekday ?? undefined,
+              time: scheduleResult.time ?? undefined,
+              notes: scheduleResult.notes ?? undefined,
             });
-            clearPendingSchedule(sessionId);
-            replySched = hadExisting
-              ? buildScheduleUpdatedMessage(langSched, scheduleResult)
-              : buildScheduleSavedMessage(langSched, scheduleResult);
-          } else if (scheduleResult.status === "no_preference") {
-            await updateLeadSubmissionSchedule({
-              sessionKey: sessionId,
-              leadSubmissionId: latestLead.id,
-              date: null,
-              weekday: null,
-              time: null,
-              notes: scheduleResult.notes || "fara preferinta",
-            });
-            clearPendingSchedule(sessionId);
-            replySched = buildScheduleNoPreferenceMessage(langSched);
-          } else if (
-            scheduleResult.status === "partial" ||
-            scheduleResult.status === "invalid"
-          ) {
-            setPendingSchedule(sessionId, {
-              sessionId,
-              leadSubmissionId: latestLead.id,
-              lang: langSched,
-              rawMessages,
-              lastResult: scheduleResult,
-              updatedAt: Date.now(),
-            });
-            replySched = buildScheduleClarifyMessage(langSched, scheduleResult);
+            const whenDisplay = formatScheduleForHuman(
+              {
+                date: scheduleResult.date,
+                weekday: scheduleResult.weekday,
+                time: scheduleResult.time,
+              },
+              langSched,
+            ).trim();
+            replySched = whenDisplay
+              ? existingSchedule
+                ? buildScheduleUpdatedMessage(langSched, scheduleResult)
+                : buildScheduleSavedMessage(langSched, scheduleResult)
+              : langSched === "ru"
+                ? `Отметили: ${scheduleResult.notes}. Остальные детали обсудим по телефону.`
+                : langSched === "en"
+                  ? `Noted: ${scheduleResult.notes}. We’ll agree the details by phone.`
+                  : `Am notat: ${scheduleResult.notes}. Detaliile le stabilim împreună la telefon.`;
           }
+        } else if (scheduleResult.status === "no_preference") {
+          await updateLeadSubmissionSchedule({
+            sessionKey: sessionId,
+            leadSubmissionId: latestLead.id,
+            date: null,
+            weekday: null,
+            time: null,
+            notes: scheduleResult.notes || "fara preferinta",
+          });
+          replySched = buildScheduleNoPreferenceMessage(langSched);
+        }
+        // invalid / not_schedule: fall through silently (optional field).
 
-          if (replySched) {
-            await appendMessage(sessionId, "user", cleaned, null).catch(
-              () => {},
-            );
-            await appendMessage(
+        if (replySched) {
+          await appendMessage(sessionId, "user", cleaned, null).catch(() => {});
+          await appendMessage(
+            sessionId,
+            "assistant",
+            replySched,
+            process.env.CHAT_MODEL || null,
+          ).catch(() => {});
+          await sendTextMessage(psid, replySched).catch((e) =>
+            console.error("[Lead] schedule update reply failed", {
+              psid: maskPsid(psid),
               sessionId,
-              "assistant",
-              replySched,
-              process.env.CHAT_MODEL || null,
-            ).catch(() => {});
-            await sendTextMessage(psid, replySched).catch((e) =>
-              console.error("[Lead] schedule update reply failed", {
+              leadSubmissionId: latestLead.id,
+              ...errInfo(e),
+            }),
+          );
+          console.log(
+            "[Lead] schedule_update " +
+              JSON.stringify({
+                ts: new Date().toISOString(),
                 psid: maskPsid(psid),
                 sessionId,
                 leadSubmissionId: latestLead.id,
-                ...errInfo(e),
+                status: scheduleResult.status,
+                date: scheduleResult.date,
+                weekday: scheduleResult.weekday,
+                time: scheduleResult.time,
+                reason: scheduleResult.reason,
               }),
-            );
-            console.log(
-              "[Lead] schedule_update " +
-                JSON.stringify({
-                  ts: new Date().toISOString(),
-                  psid: maskPsid(psid),
-                  sessionId,
-                  leadSubmissionId: latestLead.id,
-                  status: scheduleResult.status,
-                  date: scheduleResult.date,
-                  weekday: scheduleResult.weekday,
-                  time: scheduleResult.time,
-                  reason: scheduleResult.reason,
-                }),
-            );
-            return;
-          }
+          );
+          return;
         }
+      } catch (e) {
+        console.error("[Lead] post-submit schedule capture failed", {
+          psid: maskPsid(psid),
+          sessionId,
+          ...errInfo(e),
+        });
+        // fall through to normal conversation
       }
     }
 
@@ -780,37 +831,12 @@ export async function processMessengerBuffer(psid: string): Promise<void> {
         mediaIntentContext = `\n\n<media_to_attach>\nApproved media WILL be attached automatically after your reply: ${titles}.${captionHint}\nMention briefly and naturally what you are sending. Do not promise attachments unless listed here.\n</media_to_attach>`;
       }
 
-      const sessionFacts = leadSubmitted
-        ? (() => {
-            const sched = getScheduleContext();
-            const dayHint = sched.isSunday
-              ? "Sunday (closed). Next working day is Monday 09:00-20:00."
-              : sched.isSaturday && sched.hour >= 20
-                ? "Saturday after hours. Next working day is Monday 09:00-20:00."
-                : sched.inHours
-                  ? "Now within working hours (Mon-Sat 09:00-20:00)."
-                  : sched.hour < 9
-                    ? "Before working hours today (Mon-Sat 09:00-20:00)."
-                    : "After working hours today. Next working day is tomorrow 09:00-20:00 (or Monday if weekend).";
-            const timingHint = sched.inHours
-              ? "Say confidently we will call today, as soon as possible, within about 1 hour."
-              : sched.isSunday || (sched.isSaturday && sched.hour >= 20)
-                ? "Say confidently we will call Monday starting at 09:00 (most likely in the morning), in request order."
-                : sched.hour < 9
-                  ? "Say confidently we will call today after 09:00, as soon as possible."
-                  : "Say confidently we will call tomorrow during working hours (09:00-20:00), as soon as possible.";
-            const leadType =
-              latestLead?.intent === "installation_request"
-                ? "installation_request"
-                : latestLead?.intent === "consultation"
-                  ? "consultation"
-                  : "unknown";
-            return `\n\n<session_facts>\nLead request is already submitted/registered in this conversation. The customer is waiting for consultant contact.\nRegistered lead type (authoritative, from DB): ${leadType}. Never call it a different type.\nSchedule context (Europe/Chisinau): ${dayHint}\nTiming guidance: ${timingHint}\nRules: do NOT ask again for phone, name, address, room count, or any data already provided. If the customer asks whether the request is registered, confirm it is registered and state the registered type exactly as above (consultation or installation request) — do not guess or rename it. If the customer asks about timing/status/when we call, answer confidently and concretely using the timing guidance above. NEVER say "we cannot say", "we don't know the exact day", or anything uncertain/negative. Confirm the request is registered and give the best expectation. Do NOT repeat this status unless the customer asks about timing/status. If the customer asks a different question, answer it directly and helpfully. Keep it natural, no repetition.\n</session_facts>`;
-          })()
-        : activeCapture
-          ? `\n\n<session_facts>\nA lead capture is in progress, but the user is asking a question now. Answer the question first and naturally. Do NOT repeat the data-request list. Do NOT ask again for data already provided. If you still need one missing detail to proceed, end with exactly one clear question about that single detail.\n</session_facts>`
-          : "";
-
+      const sessionFacts = buildSessionFacts({
+        state: leadSubmitted ? "submitted" : activeCapture ? "capture" : "none",
+        leadType: latestLead?.intent ?? null,
+        elapsedMinutes: leadElapsedMinutes,
+        leadCreatedAt: latestLead?.created_at ?? null,
+      });
       // Deterministic pre-decision for light humor (no API call). The LLM is
       // told whether a very light, polite joke/colloquialism is allowed here.
       const humorAllowed =
@@ -824,12 +850,28 @@ export async function processMessengerBuffer(psid: string): Promise<void> {
         );
       const styleHint = `\\n\\n<style_hint>\\nTone: polite Moldovan consultant. ${humorAllowed ? "A very light, polite touch of humor or colloquialism is allowed here (greeting/small talk only)." : "No humor; stay calm and professional."} Do NOT add emojis yourself. Keep it short and human.\\n</style_hint>`;
 
+      const ruleHistoryUserText = thread
+        .filter((m: any) => m?.role === "user")
+        .map((m: any) => String(m?.content ?? ""))
+        .join(" ");
+      const ruleBlocks = buildRuleBlocks(language, {
+        userText: cleaned,
+        historyUserText: ruleHistoryUserText,
+        isPriceQuery,
+        leadSubmitted,
+        captureActive: Boolean(activeCapture),
+        lateContactComplaint,
+        leadIntent: latestLead?.intent ?? null,
+      });
       const systemContent = [
         {
           type: "text" as const,
-          text: buildSystemRules(language),
+          text: ruleBlocks.core,
           cache_control: { type: "ephemeral" as const },
         },
+        ...(ruleBlocks.conditional
+          ? [{ type: "text" as const, text: ruleBlocks.conditional }]
+          : []),
         {
           type: "text" as const,
           text: `<context>\n${context}\n</context>${customerLine ? `\n\n${customerLine}` : ""}${mediaContext}${mediaIntentContext}${sessionFacts}${styleHint}`,
@@ -1338,7 +1380,15 @@ export async function processMessengerBuffer(psid: string): Promise<void> {
           chunks[lastIdx] = `${chunks[lastIdx].trim()} ${e}`.trim();
         }
 
-        // Send chunks sequentially with a small humanized delay.
+        // Send chunks sequentially with a small humanized delay. When the
+        // reply asks the customer to choose consultation vs installation,
+        // the last chunk carries the intent buttons (stateless: tapping one
+        // starts capture via the lead:intent handler; typing the choice is
+        // recognized by detectLeadIntent on the next turn).
+        const attachIntentButtons =
+          !existingCapture &&
+          !leadSubmitted &&
+          isIntentChoiceOffer(outgoingReply);
         for (let i = 0; i < chunks.length; i++) {
           if (i > 0) {
             void sendTypingOn(psid);
@@ -1346,7 +1396,23 @@ export async function processMessengerBuffer(psid: string): Promise<void> {
               setTimeout(r, 700 + Math.floor(Math.random() * 700)),
             );
           }
-          await sendTextMessage(psid, chunks[i]);
+          if (attachIntentButtons && i === chunks.length - 1) {
+            try {
+              await sendQuickReplies(
+                psid,
+                chunks[i],
+                intentChoiceQuickReplies(language),
+              );
+            } catch (qrErr) {
+              console.error(
+                "[Lead] intent-choice quick replies failed, sending text",
+                { psid: maskPsid(psid), sessionId, ...errInfo(qrErr) },
+              );
+              await sendTextMessage(psid, chunks[i]);
+            }
+          } else {
+            await sendTextMessage(psid, chunks[i]);
+          }
         }
         console.log("[Messenger] primary text reply sent", {
           psid: maskPsid(psid),

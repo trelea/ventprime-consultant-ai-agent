@@ -533,9 +533,9 @@ function resolveDateFromMessage(
     if (Number.isFinite(n) && n >= 0 && n <= 365)
       return addDaysIso(nowP.isoDate, n);
   }
-  // "peste o saptamana" / "next week" -> +7
+  // "peste o saptamana" / "saptamana viitoare" / "next week" -> +7
   if (
-    /(?<![\p{L}])(peste\s+(?:o\s+)?saptaman(?:a|ă)|next\s+week|через\s+неделю|следующая\s+неделя)(?![\p{L}])/iu.test(
+    /(?<![\p{L}])(peste\s+(?:o\s+)?saptaman(?:a|ă)|saptaman\w*\s+(?:viitoare|urmatoare)|next\s+week|через\s+неделю|следующая\s+неделя|на\s+следующ\w*\s+недел\w*)(?![\p{L}])/iu.test(
       norm,
     )
   )
@@ -733,8 +733,23 @@ export async function extractPreferredInstallSchedule(
   }
 
   if (!llm || typeof llm !== "object") {
-    // Conservative fallback: if there's a date-like signal, ask for clarification; else not_schedule.
+    // Deterministic fallback (no LLM available): resolve the day with the
+    // pure resolver ("mâine", "joi", "săptămâna viitoare", ...) and return
+    // it as an accepted partial preference — never a clarification request.
     const joined = messages.join(" \n ");
+    const detDate = resolveDateDeterministically(messages, now);
+    if (detDate) {
+      return {
+        status: "partial",
+        date: detDate,
+        weekday: weekdayFromIsoDate(detDate),
+        time: null,
+        notes: cleanText(joined, 240),
+        missing: ["time"],
+        reason: "missing_time",
+        confidence: 0,
+      };
+    }
     const hasDateSignal =
       /(\b\d{1,2}[./-]\d{1,2}(?:[./-]\d{2,4})?\b|\b(?:luni|marti|miercuri|joi|vineri|sambata|duminica|monday|tuesday|wednesday|thursday|friday|saturday|sunday|понедельник|вторник|сред|четверг|пятниц|суббот|воскрес|maine|mâine|tomorrow|poimaine|poimâine|azi|today|сегодня|завтра)\b|\b(?:ianuarie|februarie|martie|aprilie|mai|iunie|iulie|august|septembrie|octombrie|noiembrie|decembrie|january|february|march|april|may|june|july|august|september|october|november|december|январ|феврал|март|апрел|мая|июн|июл|август|сентябр|октябр|ноябр|декабр)\b)/i.test(
         joined,
@@ -994,7 +1009,7 @@ export function looksLikeSchedulePreference(text: string): boolean {
     return true;
   // relative day words (strong)
   if (
-    /\b(?:maine|poimaine|azi|tomorrow|today|day after tomorrow|сегодня|завтра|послезавтра|sfarsit(?:ul)?\s+(?:acestei\s+)?saptaman(?:i|ă)|weekend(?:ul)?(?:\s+acesta)?|end\s+of\s+(?:this\s+)?week|конец\s+недели|выходные|peste\s+\d+\s*(?:zile?|days?|дн)|in\s+\d+\s*(?:zile?|days?)|через\s+\d+\s*(?:дн|дней|недел))/i.test(
+    /\b(?:maine|poimaine|azi|tomorrow|today|day after tomorrow|сегодня|завтра|послезавтра|sfarsit(?:ul)?\s+(?:acestei\s+)?saptaman(?:i|ă)|weekend(?:ul)?(?:\s+acesta)?|end\s+of\s+(?:this\s+)?week|конец\s+недели|выходные|peste\s+\d+\s*(?:zile?|days?|дн)|in\s+\d+\s*(?:zile?|days?)|через\s+\d+\s*(?:дн|дней|недел)|saptaman\w*\s+(?:viitoare|urmatoare)|next\s+week|на\s+следующ\w*\s+недел\w*)/i.test(
       t,
     )
   )
@@ -1019,113 +1034,6 @@ export function looksLikeSchedulePreference(text: string): boolean {
   )
     return true;
   return false;
-}
-
-export function buildScheduleAskMessage(lang: string): string {
-  const l = lang === "ru" || lang === "en" ? lang : "ro";
-  if (l === "ru") {
-    return "Если вам удобно, напишите в одном сообщении предпочтительную дату и время для установки (например: `завтра, 10:00-12:00` или `суббота, 10:00-12:00`). Мы передадим это специалисту — точную дату и время он подтвердит по телефону.";
-  }
-  if (l === "en") {
-    return "If you have a preferred installation day and time, please write it in one message (for example: `tomorrow, 10:00-12:00` or `Saturday, 10:00-12:00`). We'll pass it to our specialist — they will confirm the exact date and time by phone.";
-  }
-  return "Dacă aveți o zi și un interval orar preferat pentru instalare, scrieți-le într-un singur mesaj (de exemplu: `mâine, 10:00-12:00` sau `sâmbătă, 10:00-12:00`). Le transmitem specialistului — data și ora exactă vor fi confirmate telefonic.";
-}
-
-export function buildScheduleClarifyMessage(
-  lang: string,
-  result: ScheduleExtractResult,
-): string {
-  const l = lang === "ru" || lang === "en" ? lang : "ro";
-  const gotDate = result.date
-    ? formatScheduleForHuman(
-        { date: result.date, weekday: result.weekday, time: null },
-        l,
-      )
-    : "";
-  const missingDate = result.missing.includes("date") || !result.date;
-  const missingTime = result.missing.includes("time") || !result.time;
-  const invalid = result.status === "invalid";
-
-  if (l === "ru") {
-    if (invalid && result.reason === "past_date") {
-      return "Эта дата/время уже в прошлом. Напишите, пожалуйста, одним сообщением удобную будущую дату и время для установки (например: `16 мая 2026, 10:00-12:00`).";
-    }
-    if (invalid) {
-      return "Не удалось распознать корректную дату. Напишите, пожалуйста, одним сообщением удобную будущую дату и время для установки (например: `16 мая 2026, 10:00-12:00`).";
-    }
-    if (missingDate && missingTime) {
-      return "Напишите, пожалуйста, одним сообщением удобную дату (например: `завтра`, `суббота`, `16 мая`) и интервал времени для установки (например: `10:00-12:00`).";
-    }
-    if (missingTime) {
-      return (
-        `Я понял дату: ${gotDate}. Напишите, пожалуйста, одним сообщением удобный интервал времени для этой даты (например: ` +
-        "`10:00-12:00`" +
-        `).`
-      );
-    }
-    if (missingDate) {
-      const t = result.time ? ` (${result.time})` : "";
-      return (
-        `Я понял время${t}. Напишите, пожалуйста, одним сообщением удобную дату для установки (например: ` +
-        "`завтра`, `суббота`, `16 мая`" +
-        `).`
-      );
-    }
-    return "Напишите, пожалуйста, одним сообщением точную дату установки (день, месяц, год) и удобный интервал времени (например: `16 мая 2026, 10:00-12:00`).";
-  }
-  if (l === "en") {
-    if (invalid && result.reason === "past_date") {
-      return "That date/time is in the past. Please send one message with a future preferred installation date and time window (for example: `tomorrow, 10:00-12:00`).";
-    }
-    if (invalid) {
-      return "I couldn't recognize a valid date. Please send one message with a convenient date and time window for installation (for example: `tomorrow, 10:00-12:00`).";
-    }
-    if (missingDate && missingTime) {
-      return "Please send one message with a convenient date (for example: `tomorrow`, `Saturday`, `16 May`) and a time window for installation (for example: `10:00-12:00`).";
-    }
-    if (missingTime) {
-      return (
-        `I noted the date: ${gotDate}. Please send one message with a convenient time window for that date (for example: ` +
-        "`10:00-12:00`" +
-        `).`
-      );
-    }
-    if (missingDate) {
-      const t = result.time ? ` (${result.time})` : "";
-      return (
-        `I noted the time${t}. Please send one message with a convenient date for that time (for example: ` +
-        "`tomorrow`, `Saturday`, `16 May`" +
-        `).`
-      );
-    }
-    return "Please send one message with the exact installation date (day, month, year) and a convenient time window (for example: `16 May 2026, 10:00-12:00`).";
-  }
-  if (invalid && result.reason === "past_date") {
-    return "Data/ora indicată este în trecut. Scrieți-mi, vă rog, într-un singur mesaj o dată viitoare și un interval orar convenabil pentru instalare (de exemplu: `mâine, 10:00-12:00`).";
-  }
-  if (invalid) {
-    return "Nu am putut recunoaște o dată validă. Scrieți-mi, vă rog, într-un singur mesaj data convenabilă și intervalul orar pentru instalare (de exemplu: `mâine, 10:00-12:00`).";
-  }
-  if (missingDate && missingTime) {
-    return "Scrieți-mi, vă rog, într-un singur mesaj data convenabilă (de exemplu: `mâine`, `sâmbătă`, `16 mai`) și intervalul orar pentru instalare (de exemplu: `10:00-12:00`).";
-  }
-  if (missingTime) {
-    return (
-      `Am notat data: ${gotDate}. Scrieți-mi, vă rog, într-un singur mesaj intervalul orar convenabil pentru această dată (de exemplu: ` +
-      "`10:00-12:00`" +
-      `).`
-    );
-  }
-  if (missingDate) {
-    const t = result.time ? ` (${result.time})` : "";
-    return (
-      `Am notat intervalul orar${t}. Scrieți-mi, vă rog, într-un singur mesaj și data convenabilă pentru instalare (de exemplu: ` +
-      "`mâine`, `sâmbătă`, `16 mai`" +
-      `).`
-    );
-  }
-  return "Scrieți-mi, vă rog, într-un singur mesaj data convenabilă pentru instalare și intervalul orar (de exemplu: `mâine, 10:00-12:00`).";
 }
 
 export function mergeScheduleWithSaved(
@@ -1187,12 +1095,12 @@ export function buildScheduleSavedMessage(
   const l = lang === "ru" || lang === "en" ? lang : "ro";
   const when = formatScheduleForHuman(result, l);
   if (l === "ru") {
-    return `Спасибо! Отметили ваше предпочтительное время установки: ${when}. Передали специалисту — он свяжется с вами по телефону, чтобы подтвердить точное время.`;
+    return `Спасибо! Отметили ваш предпочтительный день установки: ${when}. Передали специалисту — он свяжется с вами по телефону и согласует детали.`;
   }
   if (l === "en") {
-    return `Thank you! I've noted your preferred installation time: ${when}. I've passed it to our specialist, who will call you to confirm the exact time.`;
+    return `Thank you! I've noted your preferred installation day: ${when}. I've passed it to our specialist, who will call you to agree the details.`;
   }
-  return `Mulțumim! Am notat preferința dvs. pentru instalare: ${when}. Am transmis-o specialistului nostru, iar acesta vă va contacta telefonic pentru a confirma ora exactă.`;
+  return `Mulțumim! Am notat ziua dvs. preferată pentru instalare: ${when}. Am transmis-o specialistului nostru, iar acesta vă va contacta telefonic pentru a stabili detaliile.`;
 }
 
 export function buildScheduleUpdatedMessage(
@@ -1202,12 +1110,12 @@ export function buildScheduleUpdatedMessage(
   const l = lang === "ru" || lang === "en" ? lang : "ro";
   const when = formatScheduleForHuman(result, l);
   if (l === "ru") {
-    return `Готово! Обновил предпочтительное время установки: ${when}. Передал изменение специалисту — он свяжется с вами по телефону, чтобы подтвердить точное время.`;
+    return `Готово! Обновил предпочтительный день установки: ${when}. Передал изменение специалисту — он свяжется с вами по телефону и согласует детали.`;
   }
   if (l === "en") {
-    return `Done! I've updated your preferred installation time: ${when}. I've passed the change to our specialist, who will call you to confirm the exact time.`;
+    return `Done! I've updated your preferred installation day: ${when}. I've passed the change to our specialist, who will call you to agree the details.`;
   }
-  return `Gata! Am actualizat preferința pentru instalare: ${when}. Am transmis modificarea specialistului nostru, iar acesta vă va contacta telefonic pentru a confirma ora exactă.`;
+  return `Gata! Am actualizat ziua preferată pentru instalare: ${when}. Am transmis modificarea specialistului nostru, iar acesta vă va contacta telefonic pentru a stabili detaliile.`;
 }
 
 export function buildScheduleNoPreferenceMessage(lang: string): string {

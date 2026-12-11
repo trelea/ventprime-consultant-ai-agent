@@ -141,10 +141,8 @@ export function validateName(raw: string): NameValidation {
     reasons.push("name_too_long");
     score -= 15;
   }
-  if (tokens.length < 2) {
-    reasons.push("name_single_token");
-    score -= 10;
-  }
+  // A single first name is enough (the capture form says so explicitly):
+  // never penalize or flag first-name-only names.
   // Must start with capital letter (RO/RU/EN convention).
   if (!/^\p{Lu}/u.test(name)) {
     reasons.push("name_not_capitalized");
@@ -174,7 +172,17 @@ function normalizeLocalityName(raw: string): string {
 
 const MD_LOCALITIES = new Set<string>();
 try {
-  const cities = (geomelon as any).cities ? (geomelon as any).cities({}) : [];
+  // Shape-agnostic unwrap: CJS/ESM interop differs between Node (tsx dev)
+  // and the Cloudflare Workers bundle; accept .cities on the module itself,
+  // on .default, or as a plain array.
+  const geomelonRoot: any = (geomelon as any)?.default ?? geomelon;
+  const citiesOf = geomelonRoot?.cities;
+  const cities =
+    typeof citiesOf === "function"
+      ? citiesOf({})
+      : Array.isArray(citiesOf)
+        ? citiesOf
+        : [];
   for (const c of cities) {
     const names = new Set<string>();
     if (c?.name) names.add(c.name);
@@ -193,6 +201,86 @@ try {
   }
 } catch {
   // Fall back to empty set; structured-address fallback still works.
+}
+console.log(
+  `[moldovaValidators] localities loaded: ${MD_LOCALITIES.size} entries`,
+);
+
+// Single-token localities bucketed by length for fuzzy (misspelling-tolerant)
+// matching below. Full multi-word names stay in MD_LOCALITIES for exact hits.
+const LOCALITY_TOKENS_BY_LENGTH = new Map<number, string[]>();
+for (const entry of MD_LOCALITIES) {
+  if (entry.includes(" ")) continue;
+  const bucket = LOCALITY_TOKENS_BY_LENGTH.get(entry.length) ?? [];
+  bucket.push(entry);
+  LOCALITY_TOKENS_BY_LENGTH.set(entry.length, bucket);
+}
+
+const FOREIGN_CAPITAL_TOKENS = new Set([
+  "dubai",
+  "london",
+  "paris",
+  "berlin",
+  "moscow",
+  "moskva",
+  "moscova",
+  "rome",
+  "roma",
+  "madrid",
+  "new",
+  "york",
+  "tokyo",
+  "beijing",
+  "istanbul",
+]);
+
+/** Optimal-string-alignment distance (adjacent transposition costs 1). */
+function damerauDistance(a: string, b: string, maxDist: number): number {
+  const al = a.length;
+  const bl = b.length;
+  if (Math.abs(al - bl) > maxDist) return maxDist + 1;
+  const d: number[][] = Array.from({ length: al + 1 }, () =>
+    Array.from({ length: bl + 1 }, () => 0),
+  );
+  for (let i = 0; i <= al; i++) d[i]![0] = i;
+  for (let j = 0; j <= bl; j++) d[0]![j] = j;
+  for (let i = 1; i <= al; i++) {
+    let rowMin = Infinity;
+    for (let j = 1; j <= bl; j++) {
+      const cost = a[i - 1] === b[j - 1] ? 0 : 1;
+      let value = Math.min(
+        d[i - 1]![j]! + 1,
+        d[i]![j - 1]! + 1,
+        d[i - 1]![j - 1]! + cost,
+      );
+      if (i > 1 && j > 1 && a[i - 1] === b[j - 2] && a[i - 2] === b[j - 1]) {
+        value = Math.min(value, d[i - 2]![j - 2]! + 1);
+      }
+      d[i]![j] = value;
+      if (value < rowMin) rowMin = value;
+    }
+    if (rowMin > maxDist) return maxDist + 1;
+  }
+  return d[al]![bl]!;
+}
+
+/**
+ * Misspelling-tolerant locality match for rushed/elderly typists:
+ * 1 edit for 5-6 char tokens, 2 edits for >=7 chars (e.g. "chisinau" ->
+ * "chisisnua", "bubuieci" -> "bubieci"), same first letter required.
+ * Short tokens (<5) stay exact-only to avoid false matches.
+ */
+function fuzzyLocalityTokenMatch(token: string): boolean {
+  const len = token.length;
+  if (len < 5 || FOREIGN_CAPITAL_TOKENS.has(token)) return false;
+  const maxDist = len >= 7 ? 2 : 1;
+  for (let L = Math.max(5, len - maxDist); L <= len + maxDist; L++) {
+    for (const cand of LOCALITY_TOKENS_BY_LENGTH.get(L) ?? []) {
+      if (cand[0] !== token[0]) continue;
+      if (damerauDistance(token, cand, maxDist) <= maxDist) return true;
+    }
+  }
+  return false;
 }
 
 const STREET_MARKER_RE =
@@ -224,7 +312,9 @@ export function validateAddress(
     .replace(/[^a-z0-9а-яё\s]/gi, " ");
   const tokens = norm.split(/\s+/).filter(Boolean);
 
-  let localityMatched = tokens.some((t) => MD_LOCALITIES.has(t));
+  let localityMatched = tokens.some(
+    (t) => MD_LOCALITIES.has(t) || fuzzyLocalityTokenMatch(t),
+  );
   const hasStreet = STREET_MARKER_RE.test(addr);
   const hasNumber = NUMBER_RE.test(addr);
 
@@ -242,23 +332,7 @@ export function validateAddress(
   }
 
   // Extra: foreign-city heuristic — if first token is a known foreign capital.
-  const foreignCapitals = new Set([
-    "dubai",
-    "london",
-    "paris",
-    "berlin",
-    "moscow",
-    "moskva",
-    "moscova",
-    "rome",
-    "roma",
-    "madrid",
-    "new",
-    "york",
-    "tokyo",
-    "beijing",
-    "istanbul",
-  ]);
+  const foreignCapitals = FOREIGN_CAPITAL_TOKENS;
   if (tokens.length > 0 && foreignCapitals.has(tokens[0])) {
     score = Math.min(score, 15);
     reasons.push(`address_foreign_city:${tokens[0]}`);
@@ -307,6 +381,13 @@ export function computeQualityScore(input: {
   modelVerdictProb?: number;
   duplicatePhone?: boolean;
   isTestPsid?: boolean;
+  /** Preferred installation schedule (engagement signal, never a penalty). */
+  schedule?: {
+    date?: string | null;
+    time?: string | null;
+    changed?: boolean;
+    wasReschedule?: boolean;
+  };
 }): LeadQualityComputation {
   const hardFails: string[] = [];
   const reasons: string[] = [];
@@ -349,9 +430,9 @@ export function computeQualityScore(input: {
   if (input.duplicatePhone) {
     reasons.push("duplicate_phone_in_db");
   }
-  if (input.isTestPsid) {
-    hardFails.push("test_psid");
-  }
+  // test_psid is a soft signal only (see score deduction below): it must
+  // not zero the score or count as a hard fail, otherwise every lead from
+  // a test account scores ~29 regardless of field validity.
 
   // Base score: weighted average of deterministic components.
   let score =
@@ -361,7 +442,28 @@ export function computeQualityScore(input: {
     (roomsOk ? 85 : 20) * 0.15;
 
   if (input.duplicatePhone) score -= 25;
-  if (input.isTestPsid) score = 0;
+  if (input.isTestPsid) {
+    reasons.push("test_psid");
+    score = Math.max(0, score - 15);
+  }
+
+  // Schedule engagement signal: a concrete preferred date+time is a small
+  // positive. Rescheduling is normal customer behavior — recorded in
+  // reasons for observability, never penalized.
+  {
+    const sched = input.schedule;
+    const hasDate = !!(sched?.date && String(sched.date).trim());
+    const hasTime = !!(sched?.time && String(sched.time).trim());
+    if (hasDate && hasTime) {
+      score = Math.min(100, score + 5);
+      reasons.push(
+        sched?.wasReschedule ? "schedule_rescheduled" : "schedule_set",
+      );
+    } else if (hasDate || hasTime) {
+      score = Math.min(100, score + 2);
+      reasons.push("schedule_partial");
+    }
+  }
 
   // Model verdict can only move the score within a band; it cannot lift a hard fail.
   if (
@@ -381,6 +483,12 @@ export function computeQualityScore(input: {
   if (input.modelVerdict === "likely_fake") score = Math.min(score, 39);
 
   score = Math.max(0, Math.min(100, Math.round(score)));
+
+  // Surface hard-fail causes in reasons too (stored on the lead and shown
+  // in Telegram), otherwise downstream summaries cannot see them.
+  for (const hf of hardFails) {
+    if (!reasons.includes(hf)) reasons.push(hf);
+  }
 
   // Merge model boolean signals into reasons (only false ones).
   const ms = input.modelSignals || {};

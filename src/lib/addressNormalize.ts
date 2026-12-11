@@ -20,6 +20,7 @@ Return ONLY valid JSON with this exact shape:
 
 Rules:
 - Resolve colloquial inputs: "Ciocana", "Botanica", "Buiucani", "Riscani/Râșcani", "Centru" are sectors of Chișinău. If only a sector is given, city = "Chișinău".
+- The customer may misspell the locality (hurried or elderly typists), e.g. "chisisnua" for Chișinău, "bubieci" for Bubuieci. Resolve to the nearest real Moldova locality/sector and reflect the typo uncertainty in confidence; a plausibly misspelled Moldova locality is NOT foreign.
 - Normalize abbreviations: "str." -> "str.", "bd." -> "bd.", "ap." -> "ap.".
 - Never invent a house/apartment number. If missing, put "number" in missing.
 - If the input is clearly a foreign place (Dubai, London, Moscow, etc.), set isMoldova=false and confidence low.
@@ -102,8 +103,8 @@ export async function normalizeAddressWithLlm(
     const missingRaw = Array.isArray((parsed as any).missing)
       ? (parsed as any).missing
       : [];
-    const missing = missingRaw.filter((m: unknown) =>
-      m === "city" || m === "street" || m === "number",
+    const missing = missingRaw.filter(
+      (m: unknown) => m === "city" || m === "street" || m === "number",
     ) as Array<"city" | "street" | "number">;
 
     const result: NormalizedAddress = {

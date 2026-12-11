@@ -98,10 +98,11 @@ const COPY = {
     installationTitle: "Cerere instalare",
     introConsultation: "Lăsați datele dvs. și vă contactăm pentru consultație.",
     introInstallation: "Lăsați datele dvs. pentru cererea de instalare.",
-    fullName: "Nume complet",
+    fullName: "Numele (prenumele este suficient)",
     phone: "Număr de telefon",
-    location_address: "Localitatea și adresa (complet)",
-    rooms: "Număr camere cu probleme (umiditate/condens/mucegai)",
+    location_address: "Localitatea și adresa (opțional)",
+    rooms: "Număr aproximativ de camere în care doriți ventilația (opțional)",
+    preferredDay: "Ziua preferată (opțional, de exemplu: mâine, joi, săptămâna viitoare)",
     submit: "Trimite",
     required: "Completați toate câmpurile obligatorii.",
     invalidPhone: "Introduceți un număr de telefon valid.",
@@ -118,10 +119,11 @@ const COPY = {
     introConsultation:
       "Оставьте свои данные, и мы свяжемся с вами для консультации.",
     introInstallation: "Оставьте свои данные для заявки на установку.",
-    fullName: "Имя и фамилия",
+    fullName: "Имя (достаточно имени)",
     phone: "Номер телефона",
-    location_address: "Населённый пункт и адрес (полностью)",
-    rooms: "Количество комнат с проблемой (влажность/конденсат/плесень)",
+    location_address: "Населённый пункт и адрес (необязательно)",
+    rooms: "Примерное число комнат, где нужна вентиляция (необязательно)",
+    preferredDay: "Предпочтительный день (необязательно, например: завтра, четверг, на следующей неделе)",
     submit: "Отправить",
     required: "Пожалуйста, заполните все обязательные поля.",
     invalidPhone: "Введите корректный номер телефона.",
@@ -138,10 +140,11 @@ const COPY = {
     introConsultation:
       "Leave your details and we will contact you for a consultation.",
     introInstallation: "Leave your details for an installation request.",
-    fullName: "Full name",
+    fullName: "Name (first name is enough)",
     phone: "Phone number",
-    location_address: "City/locality and full address",
-    rooms: "Number of rooms with issues (humidity/condensation/mold)",
+    location_address: "City/locality and address (optional)",
+    rooms: "Approximate number of rooms where you want ventilation (optional)",
+    preferredDay: "Preferred day (optional, e.g.: tomorrow, Thursday, next week)",
     submit: "Send",
     required: "Please fill in all required fields.",
     invalidPhone: "Please enter a valid phone number.",
@@ -159,6 +162,7 @@ export interface LeadFormData {
   phone: string;
   location_address?: string;
   affected_rooms_count?: number;
+  preferred_day?: string;
 }
 
 export function validateLeadForm(
@@ -185,18 +189,29 @@ export function validateLeadForm(
   if (!/^\+?[0-9]{7,15}$/.test(phoneNorm))
     return { ok: false, error: "invalidPhone" };
 
+  const preferred_day = String(input.preferred_day ?? "")
+    .trim()
+    .replace(/\s+/g, " ")
+    .slice(0, 80);
   if (intent === "installation_request") {
-    if (!location_address || !roomsRaw) return { ok: false, error: "required" };
-    const n = Number(roomsRaw);
-    if (!Number.isInteger(n) || n < 1 || n > 50)
-      return { ok: false, error: "invalidRooms" };
+    // Only name + phone are required. Address, approximate room count and
+    // preferred day are OPTIONAL and never block submission; a room count
+    // that WAS entered must still be a plausible number.
+    let roomsCount: number | undefined;
+    if (roomsRaw) {
+      const n = Number(roomsRaw);
+      if (!Number.isInteger(n) || n < 1 || n > 50)
+        return { ok: false, error: "invalidRooms" };
+      roomsCount = n;
+    }
     return {
       ok: true,
       data: {
         full_name,
         phone: phoneNorm,
-        location_address,
-        affected_rooms_count: n,
+        ...(location_address ? { location_address } : {}),
+        ...(roomsCount != null ? { affected_rooms_count: roomsCount } : {}),
+        ...(preferred_day ? { preferred_day } : {}),
       },
     };
   }
@@ -254,10 +269,12 @@ export function renderLeadFormPage(opts: {
       ${
         isInstall
           ? `
-      <label for="location_address">${esc(t.location_address)} *</label>
-      <input id="location_address" name="location_address" type="text" required maxlength="240" value="${locVal}" autocomplete="street-address" />
-      <label for="affected_rooms_count">${esc(t.rooms)} *</label>
-      <input id="affected_rooms_count" name="affected_rooms_count" type="number" min="1" max="50" required value="${roomsVal}" />
+      <label for="location_address">${esc(t.location_address)}</label>
+      <input id="location_address" name="location_address" type="text" maxlength="240" value="${locVal}" autocomplete="street-address" />
+      <label for="affected_rooms_count">${esc(t.rooms)}</label>
+      <input id="affected_rooms_count" name="affected_rooms_count" type="number" min="1" max="50" value="${roomsVal}" />
+      <label for="preferred_day">${esc(t.preferredDay)}</label>
+      <input id="preferred_day" name="preferred_day" type="text" maxlength="80" value="${esc(v.preferred_day ?? "")}" />
       `
           : ""
       }

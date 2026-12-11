@@ -29,11 +29,14 @@ export interface ExtractInput {
   messages: string[];
 }
 
-/** All data the agent must ask for, in ONE message, for each funnel option. */
+/**
+ * Required fields for BOTH funnel options: name (first name is enough) + phone.
+ * Address, approximate room count and preferred day are OPTIONAL for
+ * installation and must never block registration.
+ */
 export function requiredFields(intent: ExtractIntent): LeadField[] {
-  return intent === "installation_request"
-    ? ["full_name", "phone", "location_address", "affected_rooms_count"]
-    : ["full_name", "phone"];
+  void intent;
+  return ["full_name", "phone"];
 }
 
 function extractJson(text: string): Record<string, unknown> | null {
@@ -93,10 +96,10 @@ Return ONLY valid JSON, no markdown, no commentary, with this exact shape:
 {"full_name":null,"phone":null,"location_address":null,"affected_rooms_count":null,"installation_rooms":null}
 
 Field rules:
-- full_name: the customer's own first and last name as they wrote it. null if not given.
+- full_name: the customer's own name AS THEY WROTE IT. A single first name (e.g. "Ion") is complete and valid — never require a surname, and never return null just because only the first name was given. null only if no name was given at all.
 - phone: the phone number as typed (digits, optional leading +). null if not given. Never invent.
-- location_address: for installation_request, the full location+address combined in ONE field (locality/city + street/address as the customer wrote it). Use ONLY when intent is "installation_request", otherwise null. null if not given.
-- affected_rooms_count: integer between 1 and 50 = how many rooms have humidity/condensation/mold problems. For consultation intent this is usually not required; only extract if clearly stated. null if not stated.
+- location_address: for installation_request, the full location+address combined in ONE field (locality/city + street/address as the customer wrote it). Optional. Use ONLY when intent is "installation_request", otherwise null. null if not given.
+- affected_rooms_count: integer between 1 and 50 = the APPROXIMATE number of rooms where the customer wants ventilation installed, as stated ("3 camere", "în 2 camere", "2 rooms"). Extract it whenever a room count is stated in connection with the installation request; do not require it. null if not stated.
 - installation_rooms: which rooms the customer wants the ventilation system installed in, as they wrote it (e.g. "dormitor și living", "bedroom and kitchen", "в спальне и гостиной"). Extract only if clearly stated in connection with installing/wanting the system; do not confuse rooms mentioned only as having a problem. Optional, never required. null if not stated.
 - Never extract the customer's window type/material — it is not a lead field and must be ignored.
 - Extract only facts the customer explicitly stated. Never guess, never fill from earlier conversations not shown here.
@@ -203,32 +206,70 @@ function extractWithRegex(input: ExtractInput): ExtractedFields {
     if (candidate.length >= 5) out.location_address = candidate.slice(0, 240);
   }
 
-  // Name: explicit pattern first, else a short line that looks like a name
-  // (2-4 capitalized words, no digits). Deliberately conservative: a missing
-  // name is re-asked, a fabricated one would end up in the database.
+  // Name: explicit pattern first (a single first name is enough), else a
+  // short line that looks like a name (1-4 capitalized words, no digits).
+  // Deliberately conservative for greetings/common words: a missing name is
+  // re-asked once, a fabricated one would end up in the database.
   const explicit = text.match(
-    /(?:nume(?:le)?\s*(?:este|:|=)?|my name is|меня зовут|мене звуть)\s*([^,\n.;]{3,60})/i,
+    /(?:nume(?:le)?\s*(?:este|:|=)?|my name is|меня зовут|мене звуть)\s*([^,\n.;]{2,60})/i,
   );
+  const GREETING_WORDS = new Set([
+    "salut",
+    "bună",
+    "buna",
+    "da",
+    "ok",
+    "bine",
+    "perfect",
+    "clar",
+    "sigur",
+    "mulțumesc",
+    "multumesc",
+    "mersi",
+    "hello",
+    "hi",
+    "privet",
+    "привет",
+    "здравствуйте",
+  ]);
   if (explicit) {
     const name = explicit[1].replace(/\s+/g, " ").trim();
     const parts = name.split(" ").filter(Boolean);
-    if (parts.length >= 2 && parts.length <= 6) out.full_name = name;
+    if (
+      parts.length >= 1 &&
+      parts.length <= 6 &&
+      parts.every((w) => /^[\p{L}'-]+$/u.test(w)) &&
+      !GREETING_WORDS.has(parts[0].toLowerCase())
+    )
+      out.full_name = name;
   } else {
-    const firstLine = (input.messages[0] || "").split(/\n/)[0];
-    const words = firstLine
-      .replace(/[+\d][\d\s\-().]{6,20}\d/g, "")
-      .replace(/[^\p{L}\s'-]/gu, " ")
-      .replace(/\s+/g, " ")
-      .trim()
-      .split(" ")
-      .filter((w) => w.length > 1);
-    const looksLikeName =
-      words.length >= 2 &&
-      words.length <= 4 &&
-      firstLine.length <= 60 &&
-      !/\d/.test(firstLine) &&
-      words.every((w) => /^\p{Lu}/u.test(w));
-    if (looksLikeName) out.full_name = words.join(" ").slice(0, 120);
+    // Scan EVERY message/line (customers send name and phone in separate
+    // messages, or combined like "Ion, 069000000"): strip phone-like runs,
+    // then accept 1-4 capitalized words with no remaining digits. Street /
+    // address lines are excluded from the multi-word case.
+    const STREET_MARKER =
+      /(strada|str\.|bulevard|bd\.|bloc|apartament|\bap\.|address|street|улиц|дом|квартир|адрес)/i;
+    let foundName: string | undefined;
+    outer: for (const rawMsg of input.messages) {
+      for (const lineRaw of String(rawMsg || "").split(/\n/)) {
+        const noPhone = lineRaw.replace(/\+?[\d][\d\s\-().]{6,20}\d/g, " ");
+        if (/\d/.test(noPhone)) continue;
+        if (noPhone.trim().length > 80) continue;
+        const words = noPhone
+          .replace(/[^\p{L}\s'-]/gu, " ")
+          .replace(/\s+/g, " ")
+          .trim()
+          .split(" ")
+          .filter((w) => w.length > 1);
+        if (words.length < 1 || words.length > 4) continue;
+        if (!words.every((w) => /^\p{Lu}/u.test(w))) continue;
+        if (GREETING_WORDS.has(words[0].toLowerCase())) continue;
+        if (words.length >= 2 && STREET_MARKER.test(lineRaw)) continue;
+        foundName = words.join(" ").slice(0, 120);
+        break outer;
+      }
+    }
+    if (foundName) out.full_name = foundName;
   }
 
   return out;

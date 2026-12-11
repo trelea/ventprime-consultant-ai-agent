@@ -72,6 +72,11 @@ export function markLeadSubmitted(sessionKey: string): void {
   submittedLeadCache.delete(sessionKey);
 }
 
+/** Drop any cached snapshot for a key (e.g. after purging its leads). */
+export function invalidateSubmittedLeadCache(sessionKey: string): void {
+  submittedLeadCache.delete(sessionKey);
+}
+
 export async function updateLeadSubmission(input: {
   sessionKey: string;
   leadSubmissionId: number;
@@ -121,13 +126,29 @@ export async function updateLeadSubmission(input: {
     input.notes !== undefined;
 
   const newDate =
-    input.date !== undefined ? input.date : scheduleProvided ? r.preferred_install_date : r.preferred_install_date;
+    input.date !== undefined
+      ? input.date
+      : scheduleProvided
+        ? r.preferred_install_date
+        : r.preferred_install_date;
   const newWeekday =
-    input.weekday !== undefined ? input.weekday : scheduleProvided ? r.preferred_install_weekday : r.preferred_install_weekday;
+    input.weekday !== undefined
+      ? input.weekday
+      : scheduleProvided
+        ? r.preferred_install_weekday
+        : r.preferred_install_weekday;
   const newTime =
-    input.time !== undefined ? input.time : scheduleProvided ? r.preferred_install_time : r.preferred_install_time;
+    input.time !== undefined
+      ? input.time
+      : scheduleProvided
+        ? r.preferred_install_time
+        : r.preferred_install_time;
   const newNotes =
-    input.notes !== undefined ? input.notes : scheduleProvided ? r.preferred_install_notes : r.preferred_install_notes;
+    input.notes !== undefined
+      ? input.notes
+      : scheduleProvided
+        ? r.preferred_install_notes
+        : r.preferred_install_notes;
 
   // Parse existing payload.
   let payload: any = {};
@@ -157,7 +178,13 @@ export async function updateLeadSubmission(input: {
     set.preferred_install_updated_at = nowIso;
   }
 
-  if (dataChanged || input.recomputeQuality) {
+  // Schedule set/reschedule counts as an update too: a schedule-only change
+  // re-runs the full assessment (schedule is an engagement signal).
+  // Quality is recalculated on EVERY lead-data change and kept only in the
+  // DB columns (+ payload.quality snapshot below) — never sent to Telegram.
+  let qualityResult: Awaited<ReturnType<typeof assessLeadQuality>> | null =
+    null;
+  if (dataChanged || scheduleProvided || input.recomputeQuality) {
     // Duplicate phone check if phone changed.
     let duplicatePhone = false;
     if (input.phone !== undefined && input.phone !== r.phone) {
@@ -185,7 +212,12 @@ export async function updateLeadSubmission(input: {
         trigger_user_text: r.trigger_user_text || undefined,
         psid: r.psid,
         duplicatePhone,
+        preferred_install_date: newDate ?? undefined,
+        preferred_install_time: newTime ?? undefined,
+        scheduleChanged: scheduleProvided,
+        wasReschedule: scheduleProvided && !!r.preferred_install_date,
       });
+      qualityResult = quality;
       set.quality_verdict = quality.verdict;
       set.quality_score = quality.score;
       set.quality_confidence = quality.confidence;
@@ -218,6 +250,9 @@ export async function updateLeadSubmission(input: {
       updated_at: nowIso,
     };
   }
+  // Keep the payload snapshot consistent with the recalculated columns:
+  // previously payload.quality stayed frozen at insert-time values.
+  if (qualityResult) payload.quality = qualityResult;
   payload.updated_at = nowIso;
   set.submitted_payload = JSON.stringify(payload);
 

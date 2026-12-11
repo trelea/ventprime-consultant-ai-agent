@@ -1,5 +1,6 @@
 import { db } from "../db.js";
 import type { ChatMessage } from "../lib/chat.js";
+import { invalidateSubmittedLeadCache } from "./leadSubmission.js";
 
 /**
  * Canonical session key for a Messenger user. Used by BOTH the comment flow
@@ -85,6 +86,14 @@ export async function loadThread(
   }));
 }
 
+/**
+ * Delete a session and everything that belongs to it — including its lead
+ * submission. lead_submissions is 1:1 with chat_sessions (session_id
+ * UNIQUE, ON DELETE CASCADE at DB level); the lead deletes here are done
+ * in code as well so the cascade also holds when PRAGMA foreign_keys is
+ * off on the connection doing the delete. Leads are matched by
+ * session_key (how they are looked up) and by session_id.
+ */
 export async function deleteSession(sessionKey: string): Promise<void> {
   const session = await db
     .selectFrom("chat_sessions")
@@ -92,12 +101,31 @@ export async function deleteSession(sessionKey: string): Promise<void> {
     .where("session_key", "=", sessionKey)
     .executeTakeFirst();
   if (!session) return;
-  // Cascade in code (reliable even if PRAGMA foreign_keys is off)
-  await db
-    .deleteFrom("chat_messages")
-    .where("session_id", "=", session.id)
-    .execute();
-  await db.deleteFrom("chat_sessions").where("id", "=", session.id).execute();
+
+  await db.transaction().execute(async (trx) => {
+    await trx
+      .deleteFrom("lead_submissions")
+      .where("session_key", "=", sessionKey)
+      .execute();
+    await trx
+      .deleteFrom("lead_submissions")
+      .where("session_id", "=", session.id)
+      .execute();
+    await trx
+      .deleteFrom("chat_messages")
+      .where("session_id", "=", session.id)
+      .execute();
+    await trx
+      .deleteFrom("chat_session_media_sends")
+      .where("session_id", "=", session.id)
+      .execute();
+    await trx
+      .deleteFrom("chat_sessions")
+      .where("id", "=", session.id)
+      .execute();
+  });
+
+  invalidateSubmittedLeadCache(sessionKey);
 }
 
 export async function appendMessage(

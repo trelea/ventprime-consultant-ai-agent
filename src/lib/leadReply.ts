@@ -3,7 +3,6 @@ import { embedText } from "./embeddings.js";
 import { chatComplete, type ChatMessage } from "./chat.js";
 import { retrieveTopK } from "../retrieval.js";
 import {
-  buildSystemRules,
   asksAboutWindowType,
   regenerateWithoutWindowTypeQuestion,
   introducesUnpromptedKitchenHood,
@@ -15,6 +14,8 @@ import {
   replyClarifiesHoodTerm,
   regenerateWithHoodClarification,
 } from "./prompts.js";
+// Direct import (bypasses the prompts.ts re-export barrel).
+import { buildRuleBlocks, buildSessionFacts } from "./prompt-rules/index.js";
 import {
   normalizeContactLinks,
   isValidReply,
@@ -22,7 +23,7 @@ import {
 } from "./metaWebhook.js";
 import { rerank } from "./rerank.js";
 import { loadThread } from "./sessions.js";
-import { getScheduleContext } from "./lead.js";
+import { isLateContactComplaint } from "./lead.js";
 
 export async function generateLeadAwareReply(params: {
   sessionId: string;
@@ -147,57 +148,35 @@ export async function generateLeadAwareReply(params: {
           )
           .join("\n\n---\n\n");
   const customerLine = customerName ? `Customer name: ${customerName}` : "";
-  const baseFacts = leadSubmitted
-    ? (() => {
-        const sched = getScheduleContext();
-        const dayHint = sched.isSunday
-          ? "Sunday (closed). Next working day is Monday 09:00-20:00."
-          : sched.isSaturday && sched.hour >= 20
-            ? "Saturday after hours. Next working day is Monday 09:00-20:00."
-            : sched.inHours
-              ? "Now within working hours (Mon-Sat 09:00-20:00)."
-              : sched.hour < 9
-                ? "Before working hours today (Mon-Sat 09:00-20:00)."
-                : "After working hours today. Next working day is tomorrow 09:00-20:00 (or Monday if weekend).";
-        const timingHint = sched.inHours
-          ? "Say confidently we will call today during working hours (09:00-20:00), as soon as a consultant is available. Usual response time is about 60 minutes, but it is NOT a strict deadline and small delays can happen when specialists are busy."
-          : sched.isSunday || (sched.isSaturday && sched.hour >= 20)
-            ? "Say confidently we will call Monday starting at 09:00 (most likely in the morning), in request order, during working hours (09:00-20:00)."
-            : sched.hour < 9
-              ? "Say confidently we will call today after 09:00, as soon as possible, during working hours (09:00-20:00)."
-              : "Say confidently we will call tomorrow during working hours (09:00-20:00), as soon as possible.";
-        const elapsedHint =
-          typeof leadElapsedMinutes === "number"
-            ? `Lead was submitted about ${leadElapsedMinutes} minutes ago (created_at UTC: ${leadCreatedAt ?? "unknown"}).`
-            : "Lead submission time is unavailable.";
-        const leadType =
-          leadIntent === "installation_request"
-            ? "installation_request"
-            : leadIntent === "consultation"
-              ? "consultation"
-              : "unknown";
-        return `Lead request is already submitted/registered in this conversation. The customer is waiting for consultant contact.
-Registered lead type (authoritative, from DB): ${leadType}. Never call it a different type.
-${elapsedHint}
-Schedule context (Europe/Chisinau): ${dayHint}
-Timing guidance: ${timingHint}
-Rules: do NOT ask again for phone, name, address, room count, or any data already provided. Do NOT re-register the same request. Do NOT assume there is a system error or that the customer's data is incorrect.
-If the customer asks whether the request is registered, confirm it is registered and state the registered type exactly as above (consultation or installation request) — do not guess or rename it.
-If the customer says "60 minutes passed / nobody called / still waiting": apologize briefly for the wait, confirm the request is already registered, explain that ~60 minutes is the usual response time (not a strict deadline) and a small delay can happen when specialists are busy, then give the schedule-aware expectation above. Keep it calm and reassuring.
-If the customer asks about timing/status/when we call, answer confidently and concretely using the timing guidance above. NEVER say "we cannot say", "we don't know the exact day", or anything uncertain/negative.
-Preferred installation schedule (installation requests only): if the customer gives or changes a preferred installation day/date/time, the system records/updates it on the existing request. Do not ask for personal data again. Do not confirm the slot — say the specialist will confirm the exact date/time by phone. Accept free-form input in one message or across messages.
-Do NOT repeat this status unless the customer asks about timing/status. If the customer asks a different question, answer it directly and helpfully, and stay available for other questions. Keep it natural, no repetition.`;
-      })()
-    : `No lead is registered/submitted in this session. No lead form is currently blocking the conversation. If a lead capture is in progress, answer the user's question first; do not repeat data requests.
-If the customer complains that nobody called / 60 minutes passed but no lead is registered in this session: do NOT claim a request is registered and do NOT say there was a system error. Calmly explain that we usually contact within about 60 minutes during working hours (09:00-20:00, Mon-Sat, Europe/Chisinau) but it is a usual response time (not a strict deadline) and delays can happen. Ask ONE clear question: whether they want to leave their contact details now in chat so we can register the request. Only start registration if they clearly confirm.
-If you still need one missing detail to proceed with an active capture, end with exactly one clear question about that single detail.`;
-  const sessionFacts = `\n\n<session_facts>\n${baseFacts}${extraFacts ? `\n${extraFacts}` : ""}\n</session_facts>`;
+  const sessionFacts = buildSessionFacts({
+    state: leadSubmitted ? "submitted" : "capture",
+    leadType: leadIntent,
+    elapsedMinutes: leadElapsedMinutes,
+    leadCreatedAt: leadCreatedAt ?? null,
+    extraFacts: extraFacts || undefined,
+  });
+  const ruleHistoryUserText = thread
+    .filter((m: any) => m?.role === "user")
+    .map((m: any) => String(m?.content ?? ""))
+    .join(" ");
+  const ruleBlocks = buildRuleBlocks(language, {
+    userText: cleaned,
+    historyUserText: ruleHistoryUserText,
+    isPriceQuery,
+    leadSubmitted,
+    captureActive: !leadSubmitted,
+    lateContactComplaint: isLateContactComplaint(cleaned),
+    leadIntent: leadIntent ?? null,
+  });
   const systemContent = [
     {
       type: "text" as const,
-      text: buildSystemRules(language),
+      text: ruleBlocks.core,
       cache_control: { type: "ephemeral" as const },
     },
+    ...(ruleBlocks.conditional
+      ? [{ type: "text" as const, text: ruleBlocks.conditional }]
+      : []),
     {
       type: "text" as const,
       text: `<context>\n${context}\n</context>${customerLine ? `\n\n${customerLine}` : ""}${sessionFacts}`,

@@ -5,21 +5,11 @@ import {
   type ExtractIntent,
   type LeadField,
 } from "./leadExtract.js";
-import {
-  validatePhone,
-  validateName,
-  validateAddress,
-} from "./moldovaValidators.js";
-import { normalizeAddressWithLlm } from "./addressNormalize.js";
+import { validatePhone, validateName } from "./moldovaValidators.js";
 import {
   extractPreferredInstallSchedule,
   formatScheduleForHuman,
-  buildScheduleAskMessage,
-  buildScheduleClarifyMessage,
-  buildScheduleSavedMessage,
-  buildScheduleNoPreferenceMessage,
   looksLikeSchedulePreference,
-  mergeScheduleWithSaved,
   type ScheduleExtractResult,
 } from "./leadSchedule.js";
 
@@ -77,6 +67,105 @@ const SEEK_INFO_QUESTION_RE =
 
 function has(re: RegExp, text: string): boolean {
   return re.test(text);
+}
+
+// The customer explicitly asks what data to send ("ce să vă scriu?", "ce date
+// vă trebuie?"). That question IS the lead-ready signal: the form itself is
+// the answer, so it must never be suppressed as informational.
+const ASKS_WHAT_DATA_RE =
+  /(?:ce\s+v[ăa]\s+trebuie|ce\s+date\s+(?:v[ăa]\s+trebuie|trebuie\b|s[ăa]\s+v[ăa]\b|ave[țt]i\s+nevoie|sunt\s+necesare|necesare|ar\s+trebui)|ce\s+date\s*\?|spune(?:ți|ti)[-\s]mi\s+ce\b|ce\s+s[ăa]\s+v[ăa]\s+(?:scriu|trimit|dau|pun|ofer)|ce\s+s[ăa]\s+(?:scriu|trimit)[-\s]v[ăa]|ce\s+informa[țt]ii[^.?!]{0,30}trebuie|v[ăa]\s+trebuie[^.?!]{0,40}(?:date|informa[țt]ii|de\s+la\s+mine|pentru)|что\s+вам\s+нужно|какие\s+данные|что\s+(?:написать|отправить|указать)|скажите[^.?!]{0,40}какие\s+данные|what\s+(?:do\s+you\s+need|details?\b[^.?!]{0,40}(?:send|write|provide|from\s+me)|data\b[^.?!]{0,40}(?:send|write|provide)|information\b[^.?!]{0,40}(?:send|write|provide)|should\s+i\s+(?:send|write|provide)))/i;
+
+export function asksWhatDataToSend(text: string): boolean {
+  return ASKS_WHAT_DATA_RE.test(text || "");
+}
+
+// Explicit commitment to one funnel option in the customer's own words
+// ("merg pe instalare", "aș merge direct pe instalare", "aleg consultația").
+// Unlike topic words alone, this is a choice made now.
+const EXPLICIT_CHOICE_RE =
+  /(?:aș\s+merge|as\s+merge|merg|mergeți|mergeti|aleg|alegem|optez|doresc|vreau|aș\s+vrea|as\s+vrea|hai\s+s[ăa]|direct\s+pe)\b[^.?!]{0,40}?\b(?:instal|montaj|consult)|(?:готов(?:а|ы)?|хочу|выбираю|давайте|оформите|запишите\s+меня)\b[^.?!]{0,40}?\b(?:установк|монтаж|консультац|заявк)|(?:i'?ll\s+go\s+with|go\s+with|choose|choosing|i\s+want|i'?d\s+like|let'?s\s+do)\b[^.?!]{0,40}?\b(?:installation|consultation)/i;
+
+export function hasExplicitIntentChoice(text: string): boolean {
+  return EXPLICIT_CHOICE_RE.test(text || "");
+}
+
+/**
+ * Classify a free-text consultation-vs-installation choice.
+ * Returns null when neither side is mentioned or both are mentioned without
+ * an explicit choice verb ("consultație sau instalare?").
+ */
+export function classifyIntentChoice(
+  text: string,
+): "consultation" | "installation_request" | null {
+  const t = text || "";
+  // Explicit rejection of one option ("nu vreau instalare, vreau
+  // consultație") chooses the other. The negation scope stops at a clause
+  // boundary (comma/semicolon) so it cannot leak into the second choice.
+  const negInstall =
+    /(?:\bnu\b|\bfără\b|\bfara\b)[^.;,?!]{0,30}?\b(?:instal|montaj)|\bnot\b[^.;,?!]{0,30}?\binstallation|не\b[^.;,?!]{0,30}?(?:установк|монтаж)/i.test(
+      t,
+    );
+  const negConsult =
+    /(?:\bnu\b|\bfără\b|\bfara\b)[^.;,?!]{0,30}?\b(?:consult|консультац)|\bnot\b[^.;,?!]{0,30}?\bconsultation|не\b[^.;,?!]{0,30}?(?:консультац)/i.test(
+      t,
+    );
+  if (negInstall && !negConsult) return "consultation";
+  if (negConsult && !negInstall) return "installation_request";
+  const hasConsult = /consult|консультац/i.test(t);
+  const hasInstall = /instal|montaj|установ|монтаж/i.test(t);
+  if (hasConsult && hasInstall) {
+    const installChoice =
+      /(?:merg|aleg|vreau|doresc|optez|direct\s+pe|go\s+with|choose|i\s+want|i'?d\s+like|выбираю|хочу|готов)[^.?!]{0,30}?instal|(?:установк|монтаж)[^.?!]{0,20}?(?:выбираю|хочу)/i.test(
+        t,
+      );
+    const consultChoice =
+      /(?:merg|aleg|vreau|doresc|optez|direct\s+pe|go\s+with|choose|i\s+want|i'?d\s+like|выбираю|хочу|готов)[^.?!]{0,30}?consult|консультац[^.?!]{0,20}?(?:выбираю|хочу)/i.test(
+        t,
+      );
+    if (installChoice && !consultChoice) return "installation_request";
+    if (consultChoice && !installChoice) return "consultation";
+    return null;
+  }
+  if (hasConsult) return "consultation";
+  if (hasInstall) return "installation_request";
+  if (/заявк/i.test(t)) return "installation_request";
+  return null;
+}
+
+/**
+ * Mid-capture change of mind: the customer explicitly chooses the OTHER
+ * intent ("vreau doar consultație" after choosing installation). Returns the
+ * new intent, or null. Stricter than classifyIntentChoice: a mere topic
+ * mention or an informational question ("vreau să știu cât costă
+ * instalarea") never switches an already-chosen intent.
+ */
+export function detectIntentSwitch(
+  current: LeadIntent,
+  text: string,
+): "consultation" | "installation_request" | null {
+  if (current !== "consultation" && current !== "installation_request") {
+    return null;
+  }
+  const v = text || "";
+  if (!hasExplicitIntentChoice(v)) return null;
+  if (INFO_PRICE_RE.test(v)) return null;
+  if (/\?/.test(v) && SEEK_INFO_QUESTION_RE.test(v)) return null;
+  const choice = classifyIntentChoice(v);
+  return choice && choice !== current ? choice : null;
+}
+
+/**
+ * True when an outgoing assistant reply asks the customer to choose between
+ * consultation and installation, so the message gets intent quick-replies.
+ */
+export function isIntentChoiceOffer(text: string): boolean {
+  const t = text || "";
+  const hasConsult = /consult|консультац/i.test(t);
+  const hasInstall = /instal|montaj|установ|монтаж/i.test(t);
+  if (!hasConsult || !hasInstall) return false;
+  return /\?|doriți|doriti|vreți|vreti|ce\s+aveți\s+nevoie|ce\s+ai\s+nevoie|alegeți|alegere|выберите|что\s+вам\s+нужно|хотите|would\s+you\s+like|what\s+do\s+you\s+need|choose/i.test(
+    t,
+  );
 }
 
 export function detectLeadIntent(input: {
@@ -146,24 +235,52 @@ export function detectLeadIntent(input: {
     }
   }
 
+  // Full-sentence choice after an offer ("merg pe instalare.") and explicit
+  // questions about what data to send ("ce să vă scriu?") are lead-ready
+  // signals, even when phrased as questions: the form itself answers them.
+  const dataAsk = asksWhatDataToSend(user);
+  const explicitChoice = hasExplicitIntentChoice(user);
+  const explicitChoiceAfterOffer =
+    explicitChoice && (prevOfferedConsult || prevOfferedInstall);
+  if (dataAsk) reasons.push("asks_for_required_data");
+  if (explicitChoice) reasons.push("explicit_choice");
+  if (intent === "unknown" && (dataAsk || explicitChoiceAfterOffer)) {
+    if (prevOfferedInstall && !prevOfferedConsult) {
+      intent = "installation_request";
+    } else if (prevOfferedConsult && !prevOfferedInstall) {
+      intent = "consultation";
+    }
+    // Both options were offered and the customer only asked what data to
+    // send: keep intent unknown so capture asks with the intent buttons.
+  }
+
   // Informational-question guard: a price/possibility/details question must
   // be answered first (the LLM reply is replaced by the capture form when
   // capture starts, so starting here would swallow the answer). Explicit
-  // booking/contact requests and confirmations of a previous offer are
-  // never suppressed.
+  // booking/contact requests, confirmations of a previous offer, explicit
+  // choices and questions about which data to send are never suppressed.
   const explicitBookingNow =
     has(RE.contactRequest, user) || EXPLICIT_BOOKING_RE.test(user);
   const seeksInformation =
     (/\?/.test(user) && SEEK_INFO_QUESTION_RE.test(user)) ||
     INFO_PRICE_RE.test(user);
+  // An explicit choice only bypasses the guard right after the bot offered
+  // the choice and only when the message is not really a price/info
+  // question ("vreau să știu cât costă instalarea" must get a price answer
+  // first). Asking what data to send always bypasses: the form IS the answer.
+  const explicitChoiceBypassesGuard =
+    explicitChoiceAfterOffer && !INFO_PRICE_RE.test(user);
   const infoQuestionOnly =
     !affirmativeToOffer &&
     !explicitBookingNow &&
     !explicitContactRequest &&
+    !dataAsk &&
+    !explicitChoiceBypassesGuard &&
     seeksInformation;
 
   const isLeadRaw =
     affirmativeToOffer ||
+    dataAsk ||
     has(RE.contactRequest, user) ||
     has(RE.consultation, user) ||
     has(RE.installation, user) ||
@@ -188,7 +305,8 @@ export function detectLeadIntent(input: {
     (has(RE.contactRequest, user) ||
       explicitContactRequest ||
       has(RE.intent, user) ||
-      affirmativeToOffer)
+      affirmativeToOffer ||
+      dataAsk)
   ) {
     reasons.push("lead_intent_needs_clarification");
   }
@@ -217,6 +335,23 @@ export interface LeadCaptureState {
   };
   /** Every message the customer sent during this capture (used for extraction). */
   rawMessages: string[];
+  /**
+   * The single canonical form has been sent (or is about to be sent by the
+   * caller that started the capture). The form is sent exactly once per
+   * capture; later partial data is collected silently.
+   */
+  initialPromptSent?: boolean;
+  /**
+   * The one short reminder for the single missing REQUIRED field has been
+   * sent. At most one such reminder per capture.
+   */
+  missingRequiredReminderSent?: boolean;
+  /**
+   * The installation form was re-sent once after a mid-capture switch TO
+   * installation. Reset when switching back to consultation, so a later
+   * switch to installation sends it once again.
+   */
+  installFormResentOnSwitch?: boolean;
   /** Per-field re-ask attempt counter for deterministic validation. */
   fieldAttempts?: Partial<Record<LeadField, number>>;
   /** Messages that may contain schedule preference (accumulated across turns). */
@@ -243,8 +378,8 @@ export interface LeadCaptureResult {
     intent: "consultation" | "installation_request";
     full_name: string;
     phone: string;
-    location_address?: string;
-    affected_rooms_count?: number;
+    location_address?: string | null;
+    affected_rooms_count?: number | null;
     installation_rooms?: string;
     preferred_install_date?: string | null;
     preferred_install_weekday?: string | null;
@@ -253,6 +388,8 @@ export interface LeadCaptureResult {
   };
   scheduleResult?: ScheduleExtractResult;
   scheduleFollowup?: "ask" | "clarify" | "saved" | "none";
+  /** The customer changed intent this turn; state.intent already updated. */
+  intentSwitched?: boolean;
 }
 
 function normLang(lang: string): "ro" | "ru" | "en" {
@@ -387,6 +524,10 @@ export function startLeadCapture(
     lang: l,
     data: {},
     rawMessages: [],
+    // The caller sends promptForStep(state) immediately for a known intent,
+    // so the single form counts as sent from the start.
+    initialPromptSent: intent !== "unknown",
+    missingRequiredReminderSent: false,
     fieldAttempts: {},
     scheduleRawMessages: [],
     startedAt: Date.now(),
@@ -409,25 +550,25 @@ export function startLeadCapture(
 
 const FIELD_LABELS: Record<"ro" | "ru" | "en", Record<LeadField, string>> = {
   ro: {
-    full_name: "numele și prenumele",
+    full_name: "numele (prenumele este suficient)",
     phone: "numărul de telefon",
-    location_address: "localitatea și adresa (complet)",
+    location_address: "localitatea și adresa",
     affected_rooms_count:
-      "numărul de camere cu probleme (umiditate/condens/mucegai)",
+      "numărul aproximativ de camere în care doriți ventilația",
   },
   ru: {
-    full_name: "имя и фамилию",
+    full_name: "имя (достаточно имени)",
     phone: "номер телефона",
-    location_address: "населённый пункт и адрес (полностью)",
+    location_address: "населённый пункт и адрес",
     affected_rooms_count:
-      "количество комнат с проблемой (влажность/конденсат/плесень)",
+      "примерное количество комнат, где нужна вентиляция",
   },
   en: {
-    full_name: "your full name",
+    full_name: "your name (first name is enough)",
     phone: "your phone number",
-    location_address: "your city/locality and full address",
+    location_address: "your city/locality and address",
     affected_rooms_count:
-      "number of rooms with problems (humidity/condensation/mold)",
+      "approximate number of rooms where you want ventilation",
   },
 };
 
@@ -444,17 +585,17 @@ function fieldListMessage(l: "ro" | "ru" | "en", fields: LeadField[]): string {
     }
     if (f === "full_name") {
       return l === "ru"
-        ? "Хорошо. Как вас зовут (имя и фамилия)?"
+        ? "Хорошо. Как нам записать ваше имя? Достаточно имени."
         : l === "en"
-          ? "Sure. What is your full name?"
-          : "Bine. Cum vă numiți (nume și prenume)?";
+          ? "Sure. What name should we note? First name is enough."
+          : "Bine. Cum vă putem nota numele? Prenumele este suficient.";
     }
     if (f === "affected_rooms_count") {
       return l === "ru"
-        ? "Понял. Во скольких комнатах у вас есть проблемы с влажностью, конденсатом или плесенью?"
+        ? "Понял. В скольких комнатах, примерно, нужна вентиляция?"
         : l === "en"
-          ? "Got it. In how many rooms do you have problems with humidity, condensation or mold?"
-          : "Am înțeles. În câte camere aveți probleme cu umiditatea, condensul sau mucegaiul?";
+          ? "Got it. In approximately how many rooms do you want ventilation?"
+          : "Am înțeles. În câte camere, aproximativ, doriți ventilația?";
     }
     if (f === "location_address") {
       return l === "ru"
@@ -465,67 +606,61 @@ function fieldListMessage(l: "ro" | "ru" | "en", fields: LeadField[]): string {
     }
   }
 
-  const intro =
-    l === "ru"
-      ? "Хорошо, могу это оформить прямо здесь. Напишите, пожалуйста:"
-      : l === "en"
-        ? "Sure, I can arrange that right here. Please send:"
-        : "Sigur, putem face asta chiar aici. Scrieți-mi, vă rog:";
-  const outro =
-    l === "ru"
-      ? "Можете написать всё в одном сообщении или по частям."
-      : l === "en"
-        ? "You can send everything in one message or in separate messages."
-        : "Le puteți trimite într-un singur mesaj sau pe rând.";
-  const numbered = fields
-    .map((f, i) => `${i + 1}. ${FIELD_LABELS[l][f]}`)
-    .join("\n");
-  return `${intro}\n\n${numbered}\n\n${outro}`;
+  // Multiple fields: only the two REQUIRED fields are ever asked together
+  // (address / rooms / day are optional and are never chased). Keep it short.
+  void FIELD_LABELS;
+  return l === "ru"
+    ? "Хорошо, могу это оформить прямо здесь. Напишите, пожалуйста, имя (достаточно имени) и номер телефона — одним сообщением или по частям."
+    : l === "en"
+      ? "Sure, I can arrange that right here. Please send your name (first name is enough) and phone number, in one message or in parts."
+      : "Sigur, putem face asta chiar aici. Scrieți-mi, vă rog, numele (prenumele este suficient) și numărul de telefon, într-un singur mesaj sau pe rând.";
 }
 
+/**
+ * Short reply for missing/invalid REQUIRED data only (name + phone).
+ * Never lists optional fields (address / rooms / day are never chased).
+ * Callers send this at most once per capture (invalid-value corrections
+ * excepted); partial data is otherwise collected silently.
+ */
 export function missingReply(
   l: "ro" | "ru" | "en",
   missing: LeadField[],
   invalid: LeadField[],
 ): string {
-  // Prefer one clear question when only one thing is missing and nothing invalid.
-  if (!invalid.length && missing.length === 1) {
-    return fieldListMessage(l, missing);
-  }
-
   const parts: string[] = [];
-  if (invalid.length) {
-    const head =
-      l === "ru"
-        ? "Проверьте, пожалуйста, эти данные:"
-        : l === "en"
-          ? "Please check these details:"
-          : "Verificați, vă rog, aceste date:";
-    parts.push(head);
-    invalid.forEach((f, i) => {
-      parts.push(`${i + 1}. ${invalidFieldMessage(l, f)}`);
-    });
+  for (const f of invalid) {
+    parts.push(invalidFieldMessage(l, f));
   }
-  if (missing.length) {
-    if (parts.length > 0) parts.push("");
-    const head =
-      l === "ru"
-        ? "Ещё нужно:"
-        : l === "en"
-          ? "I still need:"
-          : "Mai am nevoie de:";
-    parts.push(head);
-    missing.forEach((f, i) => {
-      parts.push(`${i + 1}. ${FIELD_LABELS[l][f]}`);
-    });
+  // Exactly one required field still missing (and not the invalid one just
+  // corrected above): one short question about that single field.
+  const stillMissing = missing.filter((f) => !invalid.includes(f));
+  if (stillMissing.length === 1) {
+    parts.push(fieldListMessage(l, stillMissing));
+  } else if (stillMissing.length > 1 && parts.length === 0) {
+    parts.push(fieldListMessage(l, stillMissing));
   }
-  const outro =
-    l === "ru"
-      ? "Можете написать это одним сообщением или по частям."
-      : l === "en"
-        ? "You can send it in one message or in separate messages."
-        : "Le puteți trimite într-un singur mesaj sau pe rând.";
-  return `${parts.join("\n")}\n\n${outro}`;
+  return parts.join("\n\n");
+}
+
+/** The ONE canonical form per intent/language. Sent exactly once per capture
+ * (resent only when the customer explicitly asks what data to send). */
+export function leadFormMessage(
+  l: "ro" | "ru" | "en",
+  intent: "consultation" | "installation_request",
+): string {
+  if (l === "ru") {
+    return intent === "installation_request"
+      ? "Для установки напишите, пожалуйста, по возможности одним сообщением:\n\n1. Имя (достаточно имени) *\n2. Номер телефона *\n3. Адрес (необязательно)\n4. В скольких комнатах нужна вентиляция (необязательно)\n5. Удобный день, например «завтра» или «на следующей неделе» (необязательно)\n\n* Обязательно только имя и номер телефона. Остальные детали обсудим по телефону."
+      : "Для консультации напишите, пожалуйста, по возможности одним сообщением:\n• имя (достаточно имени);\n• номер телефона.\nМожно одним сообщением или по частям.";
+  }
+  if (l === "en") {
+    return intent === "installation_request"
+      ? "For installation, please write, preferably in one message:\n\n1. Your name (first name is enough) *\n2. Phone number *\n3. Address (optional)\n4. In how many rooms you want ventilation (optional)\n5. A day that suits you, e.g. \"tomorrow\" or \"next week\" (optional)\n\n* Only name and phone number are required. We can agree the other details by phone."
+      : "For a consultation, please write, preferably in one message:\n• your name (first name is enough);\n• your phone number.\nYou can send it in one message or in parts.";
+  }
+  return intent === "installation_request"
+    ? "Pentru instalare, scrieți-ne vă rog, de preferat într-un singur mesaj:\n\n1. Numele (prenumele ajunge) *\n2. Numărul de telefon *\n3. Adresa (opțional)\n4. În câte camere doriți ventilație (opțional)\n5. Ziua care v-ar conveni, de ex. „mâine” sau „săptămâna viitoare” (opțional)\n\n* Sunt obligatorii doar numele și telefonul. Celelalte detalii le putem stabili la telefon."
+    : "Pentru consultație, scrieți-ne vă rog, de preferat într-un singur mesaj:\n• numele (prenumele ajunge);\n• numărul de telefon.\nLe puteți trimite într-un singur mesaj sau pe rând.";
 }
 
 function invalidFieldMessage(l: "ro" | "ru" | "en", f: LeadField): string {
@@ -539,6 +674,37 @@ function phoneQuickReply(): NonNullable<LeadCaptureResult["quickReplies"]> {
   return [{ content_type: "user_phone_number" }];
 }
 
+/** Consultation / installation choice buttons (single source for titles +
+ * payloads; used by the awaiting-intent prompt and attached to a free-form
+ * assistant offer so the customer can tap instead of typing the choice). */
+export function intentChoiceQuickReplies(
+  lang: string,
+): NonNullable<LeadCaptureResult["quickReplies"]> {
+  const l = normLang(lang);
+  return [
+    {
+      content_type: "text",
+      title:
+        l === "ru"
+          ? "Консультация"
+          : l === "en"
+            ? "Consultation"
+            : "Consultație",
+      payload: "lead:intent:consultation",
+    },
+    {
+      content_type: "text",
+      title:
+        l === "ru"
+          ? "Заявка на установку"
+          : l === "en"
+            ? "Installation request"
+            : "Cerere instalare",
+      payload: "lead:intent:installation_request",
+    },
+  ];
+}
+
 export function promptForStep(state: LeadCaptureState): LeadCaptureResult {
   const l = state.lang;
   if (state.step === "awaiting_intent") {
@@ -550,41 +716,21 @@ export function promptForStep(state: LeadCaptureState): LeadCaptureResult {
             ? "What do you need — a consultation or an installation request?"
             : "Ce aveți nevoie — o consultație sau o cerere de instalare?",
       done: false,
-      quickReplies: [
-        {
-          content_type: "text",
-          title:
-            l === "ru"
-              ? "Консультация"
-              : l === "en"
-                ? "Consultation"
-                : "Consultație",
-          payload: "lead:intent:consultation",
-        },
-        {
-          content_type: "text",
-          title:
-            l === "ru"
-              ? "Заявка на установку"
-              : l === "en"
-                ? "Installation request"
-                : "Cerere instalare",
-          payload: "lead:intent:installation_request",
-        },
-      ],
+      quickReplies: intentChoiceQuickReplies(l),
     };
   }
 
-  // collecting: ask for EVERYTHING in a single message.
+  // collecting: the single canonical form (sent once per capture by callers).
+  // Consultation mentions no day/date/time; installation lists optional
+  // address / room count / preferred day in the same form.
   const intent: ExtractIntent =
     state.intent === "installation_request"
       ? "installation_request"
       : "consultation";
-  const missing = requiredFields(intent).filter((f) => !state.data[f]);
   return {
-    reply: fieldListMessage(l, missing),
+    reply: leadFormMessage(l, intent),
     done: false,
-    quickReplies: missing.includes("phone") ? phoneQuickReply() : undefined,
+    quickReplies: !state.data.phone ? phoneQuickReply() : undefined,
   };
 }
 
@@ -604,10 +750,10 @@ function invalidRooms(lang: "ro" | "ru" | "en"): string {
 }
 function invalidName(lang: "ro" | "ru" | "en"): string {
   return lang === "ru"
-    ? "Напишите, пожалуйста, имя и фамилию."
+    ? "Напишите, пожалуйста, имя. Достаточно имени."
     : lang === "en"
-      ? "Please write your full name."
-      : "Scrieți, vă rog, numele și prenumele.";
+      ? "Please write your name. First name is enough."
+      : "Scrieți, vă rog, numele. Prenumele este suficient.";
 }
 function invalidLocationAddress(lang: "ro" | "ru" | "en"): string {
   return lang === "ru"
@@ -641,6 +787,32 @@ async function extractFor(
 }
 
 /**
+ * One calm line noting a volunteered preferred day, or null when nothing
+ * usable was stored. Never asks for a date/time and never insists: the
+ * specialist agrees the exact details by phone.
+ */
+function notedPreferredDayLine(
+  l: "ro" | "ru" | "en",
+  state: LeadCaptureState,
+): string | null {
+  const date = state.data.preferred_install_date ?? null;
+  const weekday = state.data.preferred_install_weekday ?? null;
+  const time = state.data.preferred_install_time ?? null;
+  const notes = state.data.preferred_install_notes ?? null;
+  if (!date && !weekday && !time && !notes) return null;
+  if (notes === "fara preferinta") return null;
+  const display =
+    formatScheduleForHuman({ date, weekday, time }, l) || notes || "";
+  const shown = display.trim();
+  if (!shown) return null;
+  return l === "ru"
+    ? `Отметили ваш предпочтительный день: ${shown}. Остальные детали обсудим по телефону.`
+    : l === "en"
+      ? `Noted your preferred day: ${shown}. We'll agree the details by phone.`
+      : `Am notat ziua preferată menționată: ${shown}. Detaliile le stabilim împreună la telefon.`;
+}
+
+/**
  * One-shot validation: the customer may send ALL the requested data in one
  * message or spread across several messages. Everything collected so far is
  * extracted in a single pass, validated, and answered with only what is
@@ -649,6 +821,11 @@ async function extractFor(
 export async function applyLeadCaptureInput(
   state: LeadCaptureState,
   text: string,
+  opts?: {
+    /** Intent picked via a UI control whose label alone is not an explicit
+     * typed choice (quick-reply button); treated as an explicit choice. */
+    explicitIntent?: "consultation" | "installation_request";
+  },
 ): Promise<LeadCaptureResult> {
   const l = state.lang;
   const v = (text || "").trim().replace(/\s+/g, " ");
@@ -661,10 +838,11 @@ export async function applyLeadCaptureInput(
   }
 
   if (state.step === "awaiting_intent") {
-    const low = v.toLowerCase();
-    if (/consult|консульта/.test(low)) state.intent = "consultation";
-    else if (/instal|montaj|установ|монтаж|заяв/.test(low))
-      state.intent = "installation_request";
+    // Free-text choice ("merg pe instalare", "aleg consultația") counts just
+    // like the intent buttons; mentioning both options without choosing does
+    // not resolve the intent.
+    const choice = classifyIntentChoice(v);
+    if (choice) state.intent = choice;
     else {
       return {
         reply:
@@ -681,6 +859,27 @@ export async function applyLeadCaptureInput(
     }
     // Intent known: this very message may already contain data -> fall through.
     state.step = "collecting";
+  }
+
+  // Last choice wins: an explicit mid-capture change of mind updates the
+  // intent (collected name/phone stay valid for both intents). Detection is
+  // before extraction so this turn already completes / asks under the NEW
+  // intent — if name+phone are known, the completion below registers
+  // directly with no form re-send.
+  let intentSwitched = false;
+  if (state.step === "collecting") {
+    const explicit = opts?.explicitIntent;
+    const switched =
+      explicit && explicit !== state.intent
+        ? explicit
+        : detectIntentSwitch(state.intent, v);
+    if (switched) {
+      state.intent = switched;
+      intentSwitched = true;
+      if (switched === "consultation") {
+        state.installFormResentOnSwitch = false;
+      }
+    }
   }
 
   const intent: ExtractIntent =
@@ -724,59 +923,19 @@ export async function applyLeadCaptureInput(
       }
     } else if (!state.data.phone) invalid.push("phone");
   }
+  // Optional address (installation only): store as written when it is
+  // usable text; NEVER blocks registration and never marks invalid.
+  // Missing/odd optional data is simply not chased.
   if (fields.location_address && intent === "installation_request") {
     const a = fields.location_address.trim().replace(/\s+/g, " ");
-    if (a.length >= 5 && a.length <= 240) {
-      const av = validateAddress(a);
-      const attempts = state.fieldAttempts?.location_address ?? 0;
-      if (av.plausible || attempts >= 2) {
-        state.data.location_address = a;
-      } else {
-        // LLM-assisted normalization for flexible/colloquial addresses.
-        let accepted = false;
-        let normalizedValue = a;
-        let missingNumber = false;
-        try {
-          const norm = await normalizeAddressWithLlm(a, state.lang);
-          if (norm.isMoldova && norm.confidence >= 0.6) {
-            accepted = true;
-            if (norm.normalized) normalizedValue = norm.normalized;
-            if (norm.missing.includes("number") && !norm.number) missingNumber = true;
-          }
-        } catch (e) {
-          // fall back to deterministic behavior below
-        }
-        if (accepted) {
-          // If only the house number is missing, accept the normalized
-          // address but mark location as needing the number on first attempt.
-          if (missingNumber && attempts === 0 && !state.data.location_address) {
-            state.data.location_address = normalizedValue;
-            invalid.push("location_address");
-            state.fieldAttempts = {
-              ...(state.fieldAttempts || {}),
-              location_address: attempts + 1,
-            };
-            // stash the partial normalized address for a targeted prompt
-            (state as any)._addressMissingNumber = true;
-          } else {
-            state.data.location_address = normalizedValue;
-          }
-        } else {
-          if (!state.data.location_address) invalid.push("location_address");
-          state.fieldAttempts = {
-            ...(state.fieldAttempts || {}),
-            location_address: attempts + 1,
-          };
-        }
-      }
-    } else if (!state.data.location_address) invalid.push("location_address");
+    if (a.length >= 5 && a.length <= 240) state.data.location_address = a;
   }
+  // Optional approximate room count: store when in range, otherwise ignore
+  // silently. Never blocks registration, never marks the lead invalid.
   if (typeof fields.affected_rooms_count === "number") {
     const n = fields.affected_rooms_count;
     if (Number.isInteger(n) && n >= 1 && n <= 50)
       state.data.affected_rooms_count = n;
-    else if (typeof state.data.affected_rooms_count !== "number")
-      invalid.push("affected_rooms_count");
   }
   // Optional: rooms where the system should be installed, if stated.
   // Never blocks lead completion and never marks the lead invalid.
@@ -786,19 +945,22 @@ export async function applyLeadCaptureInput(
       state.data.installation_rooms = rooms;
   }
 
-  // Installation-only: capture preferred date/time (optional, but validated when present).
+  // Installation-only, OPTIONAL preferred day (and time only if the
+  // customer volunteers one): stored opportunistically, as flexible as the
+  // customer wrote it. Never required, never clarified, never chased:
+  // "partial" (relative day without time, vague wording) counts as noted;
+  // invalid/unrecognized input is ignored silently.
   let scheduleResult: ScheduleExtractResult | undefined;
   let scheduleFollowup: LeadCaptureResult["scheduleFollowup"] = "none";
+  let scheduleAcceptedThisTurn = false;
   if (intent === "installation_request") {
     const scheduleSignal =
       looksLikeSchedulePreference(v) || state.scheduleRawMessages.length > 0;
-    if (v && (scheduleSignal || looksLikeSchedulePreference(v))) {
+    if (v && scheduleSignal) {
       // accumulate schedule messages (keep small)
-      if (scheduleSignal) {
-        state.scheduleRawMessages.push(v.slice(0, 500));
-        if (state.scheduleRawMessages.length > 8)
-          state.scheduleRawMessages = state.scheduleRawMessages.slice(-8);
-      }
+      state.scheduleRawMessages.push(v.slice(0, 500));
+      if (state.scheduleRawMessages.length > 8)
+        state.scheduleRawMessages = state.scheduleRawMessages.slice(-8);
     }
     if (state.scheduleRawMessages.length > 0 || scheduleSignal) {
       const msgs =
@@ -826,6 +988,7 @@ export async function applyLeadCaptureInput(
           state.data.preferred_install_notes =
             scheduleResult.notes || undefined;
           scheduleFollowup = "saved";
+          scheduleAcceptedThisTurn = true;
         } else if (scheduleResult.status === "no_preference") {
           state.data.preferred_install_date = undefined;
           state.data.preferred_install_weekday = undefined;
@@ -833,102 +996,95 @@ export async function applyLeadCaptureInput(
           state.data.preferred_install_notes =
             scheduleResult.notes || "fara preferinta";
           scheduleFollowup = "saved"; // explicit no-preference is a resolved state
-        } else if (
-          scheduleResult.status === "partial" ||
-          scheduleResult.status === "invalid"
-        ) {
-          // Try merge with previously saved schedule (e.g. user changed only the time).
-          const merged = mergeScheduleWithSaved(scheduleResult, {
-            date: state.data.preferred_install_date ?? null,
-            weekday: state.data.preferred_install_weekday ?? null,
-            time: state.data.preferred_install_time ?? null,
-          });
-          if (merged) {
-            state.data.preferred_install_date = merged.date || undefined;
-            state.data.preferred_install_weekday = merged.weekday || undefined;
-            state.data.preferred_install_time = merged.time || undefined;
-            state.data.preferred_install_notes = merged.notes || undefined;
-            scheduleResult = merged;
+        } else if (scheduleResult.status === "partial") {
+          // Accept whatever usable day/time pieces arrived, fill gaps from a
+          // previously saved preference, and NEVER ask for the missing part.
+          if (
+            scheduleResult.date ||
+            scheduleResult.weekday ||
+            scheduleResult.time ||
+            scheduleResult.notes
+          ) {
+            state.data.preferred_install_date =
+              scheduleResult.date || state.data.preferred_install_date;
+            state.data.preferred_install_weekday =
+              scheduleResult.weekday || state.data.preferred_install_weekday;
+            state.data.preferred_install_time =
+              scheduleResult.time || state.data.preferred_install_time;
+            state.data.preferred_install_notes =
+              scheduleResult.notes || state.data.preferred_install_notes;
             scheduleFollowup = "saved";
-          } else {
-            // keep partial date if deterministically valid in result (it may be set), but don't mark saved
-            if (scheduleResult.date && scheduleResult.weekday) {
-              state.data.preferred_install_date = scheduleResult.date;
-              state.data.preferred_install_weekday = scheduleResult.weekday;
-            }
-            if (scheduleResult.time)
-              state.data.preferred_install_time = scheduleResult.time;
-            scheduleFollowup = "clarify";
+            scheduleAcceptedThisTurn = true;
           }
-        } else {
-          // not_schedule: ignore
-          scheduleFollowup = "none";
         }
+        // "invalid" / "not_schedule": ignore silently (optional field,
+        // no correction request, no clarification).
       }
     }
   }
 
+  // Only name + phone are required, for both intents. Missing required data
+  // never "times out" into a completion: the lead registers exactly when
+  // name and phone are present and valid.
   const required = requiredFields(intent);
-
-  // Track re-ask attempts per missing field so a stubborn/unclear value does
-  // not loop forever: after MAX_ATTEMPTS we stop requiring that field and let
-  // the lead complete (marked suspicious by the quality score later).
-  const MAX_ATTEMPTS = 2;
-  for (const f of required) {
-    if (!state.data[f]) {
-      const attempts = state.fieldAttempts?.[f] ?? 0;
-      state.fieldAttempts = {
-        ...(state.fieldAttempts || {}),
-        [f]: attempts + 1,
-      };
-    }
-  }
-  const missing = required.filter((f) => {
-    if (state.data[f]) return false;
-    if (invalid.includes(f)) return false;
-    const attempts = state.fieldAttempts?.[f] ?? 0;
-    if (attempts > MAX_ATTEMPTS) return false;
-    return true;
-  });
+  const missing = required.filter(
+    (f) => !state.data[f] && !invalid.includes(f),
+  );
 
   if (!missing.length && !invalid.length) {
     const done = complete(state);
-    // Attach schedule follow-up. Lead is still submitted (do not block on schedule).
     if (intent === "installation_request") {
-      if (scheduleFollowup === "saved" && scheduleResult?.status === "valid") {
-        done.reply = `${done.reply}\n\n${buildScheduleSavedMessage(l, scheduleResult)}`;
-        done.scheduleFollowup = "saved";
-        done.scheduleResult = scheduleResult;
-      } else if (
-        scheduleFollowup === "saved" &&
-        scheduleResult?.status === "no_preference"
-      ) {
-        done.reply = `${done.reply}\n\n${buildScheduleNoPreferenceMessage(l)}`;
-        done.scheduleFollowup = "saved";
-        done.scheduleResult = scheduleResult;
-      } else if (scheduleFollowup === "clarify" && scheduleResult) {
-        done.reply = `${done.reply}\n\n${buildScheduleClarifyMessage(l, scheduleResult)}`;
-        done.scheduleFollowup = "clarify";
-        done.scheduleResult = scheduleResult;
-      } else {
-        // no schedule provided -> proactive ask
-        done.reply = `${done.reply}\n\n${buildScheduleAskMessage(l)}`;
-        done.scheduleFollowup = "ask";
-        done.scheduleResult = scheduleResult;
-      }
+      const noted = notedPreferredDayLine(l, state);
+      if (noted) done.reply = `${done.reply}\n\n${noted}`;
+      done.scheduleFollowup =
+        scheduleAcceptedThisTurn || noted ? "saved" : "none";
+      done.scheduleResult = scheduleResult;
     }
-    return { ...done, extractor };
+    return { ...done, extractor, intentSwitched };
   }
 
-  // Required fields still missing. If user gave schedule info in same message, keep it (already accumulated)
-  // and gently include schedule clarification only when relevant; otherwise focus on missing contact fields.
-  let reply = missingReply(l, missing, invalid);
-  if (
+  // Hybrid collection: the single form was already sent once at capture
+  // start. Send at most ONE short reminder for the single missing required
+  // field (first time exactly one of name/phone is present), short
+  // corrections for invalid required values, or the form itself if it was
+  // never sent — otherwise collect SILENTLY (empty reply = send nothing)
+  // and never repeat the form or list missing data.
+  let reply = "";
+  let sendPhoneQuickReply = false;
+  if (invalid.length) {
+    reply = missingReply(l, missing, invalid);
+    state.missingRequiredReminderSent = true;
+    sendPhoneQuickReply = invalid.includes("phone") || missing.includes("phone");
+  } else if (intentSwitched && intent === "consultation") {
+    // Switch to consultation with data missing: ask ONLY for the missing
+    // required field(s) now, even if the one-reminder budget was already
+    // spent under the old intent.
+    reply = fieldListMessage(l, missing);
+    state.missingRequiredReminderSent = true;
+    sendPhoneQuickReply = missing.includes("phone");
+  } else if (
+    intentSwitched &&
     intent === "installation_request" &&
-    scheduleFollowup === "clarify" &&
-    scheduleResult
+    !state.installFormResentOnSwitch
   ) {
-    reply = `${reply}\n\n${buildScheduleClarifyMessage(l, scheduleResult)}`;
+    // Switch to installation with data missing: send the installation form
+    // exactly once for this switch, even though a (consultation) form was
+    // already sent at capture start.
+    reply = leadFormMessage(l, "installation_request");
+    state.installFormResentOnSwitch = true;
+    sendPhoneQuickReply = missing.includes("phone");
+  } else if (
+    required.filter((f) => state.data[f]).length === 1 &&
+    missing.length === 1 &&
+    !state.missingRequiredReminderSent
+  ) {
+    reply = fieldListMessage(l, missing);
+    state.missingRequiredReminderSent = true;
+    sendPhoneQuickReply = missing.includes("phone");
+  } else if (!state.initialPromptSent) {
+    reply = promptForStep(state).reply;
+    state.initialPromptSent = true;
+    sendPhoneQuickReply = missing.includes("phone");
   }
   return {
     reply,
@@ -938,11 +1094,10 @@ export async function applyLeadCaptureInput(
     invalidFields: invalid,
     extractor,
     quickReplies:
-      missing.includes("phone") || invalid.includes("phone")
-        ? phoneQuickReply()
-        : undefined,
+      sendPhoneQuickReply && reply ? phoneQuickReply() : undefined,
     scheduleResult,
     scheduleFollowup,
+    intentSwitched,
   };
 }
 
@@ -990,13 +1145,14 @@ function complete(state: LeadCaptureState): LeadCaptureResult {
     intent,
     full_name: state.data.full_name || "",
     phone: state.data.phone || "",
-    affected_rooms_count: state.data.affected_rooms_count || 0,
+    // Optional fields stay null when not provided (never 0 / "").
+    affected_rooms_count: state.data.affected_rooms_count ?? null,
     ...(state.data.installation_rooms
       ? { installation_rooms: state.data.installation_rooms }
       : {}),
     ...(intent === "installation_request"
       ? {
-          location_address: state.data.location_address || "",
+          location_address: state.data.location_address ?? null,
           preferred_install_date: state.data.preferred_install_date ?? null,
           preferred_install_weekday:
             state.data.preferred_install_weekday ?? null,

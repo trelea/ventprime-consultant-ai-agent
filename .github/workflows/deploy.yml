@@ -20,6 +20,9 @@ jobs:
       - name: Typecheck
         run: npx tsc --noEmit
 
+      - name: KB price consistency
+        run: npm run check:kb
+
       - name: Build
         run: npm run build
 

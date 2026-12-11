@@ -62,18 +62,22 @@ export async function assessLeadQuality(input: {
   full_name: string;
   phone: string;
   address?: string;
-  affected_rooms_count?: number;
+  affected_rooms_count?: number | null;
   language?: string;
   trigger_user_text?: string;
   psid?: string;
   duplicatePhone?: boolean;
+  /** Preferred installation schedule (post-submit scheduled/rescheduled). */
+  preferred_install_date?: string | null;
+  preferred_install_time?: string | null;
+  scheduleChanged?: boolean;
+  wasReschedule?: boolean;
 }): Promise<LeadQualityResult> {
   const phoneV = validatePhone(input.phone);
   const nameV = validateName(input.full_name);
-  let addressV =
-    !input.address && input.intent === "installation_request"
-      ? { plausible: false, reasons: ["address_missing"], score: 0, localityMatched: false }
-      : validateAddress(input.address);
+  // Address is OPTIONAL for both intents: a missing address is neutral
+  // (validateAddress("") is plausible), never a hard fail.
+  let addressV = validateAddress(input.address);
   // LLM-assisted fallback for flexible/colloquial addresses.
   if (input.address && !addressV.plausible) {
     try {
@@ -140,6 +144,10 @@ export async function assessLeadQuality(input: {
       affected_rooms_count: input.affected_rooms_count ?? null,
       language: input.language ?? null,
       trigger_user_text: (input.trigger_user_text || "").slice(0, 300),
+      preferred_install_date: input.preferred_install_date ?? null,
+      preferred_install_time: input.preferred_install_time ?? null,
+      schedule_changed: input.scheduleChanged ?? false,
+      was_reschedule: input.wasReschedule ?? false,
       context:
         "VentPrime is a Moldova ventilation company. Hard deterministic checks already ran (phone prefix, name dictionary, address locality). Use them as strong priors; do not override a deterministic fail with likely_real. Medium strictness; do not block real users for minor formatting.",
     },
@@ -147,7 +155,7 @@ export async function assessLeadQuality(input: {
       verdict: {
         type: "choice",
         instructions:
-          "Is this lead real, suspicious, or clearly fake/spam/test? Hard deterministic checks are provided (phone prefix, name dictionary, address locality). If any deterministic check failed, the verdict cannot be likely_real. Otherwise consider Moldova context, name plausibility, phone plausibility (+373 6x/7x mobile), address plausibility for installation, and rooms count plausibility (1-20 normal). Use likely_fake only when clearly fake/test/gibberish.",
+          "Is this lead real, suspicious, or clearly fake/spam/test? Hard deterministic checks are provided (phone prefix, name dictionary, address locality). If any deterministic check failed, the verdict cannot be likely_real. Otherwise consider Moldova context, name plausibility, phone plausibility (+373 6x/7x mobile), address plausibility for installation, and rooms count plausibility (1-20 normal). A concrete preferred installation date/time (schedule_changed/was_reschedule) is a positive engagement signal; rescheduling once is normal, not suspicious. Use likely_fake only when clearly fake/test/gibberish.",
         criteria: {
           likely_real:
             "Lead looks like a real person with plausible contact details.",
@@ -160,7 +168,7 @@ export async function assessLeadQuality(input: {
       name_realistic: {
         type: "noul",
         instructions:
-          "Does the full name look like a plausible human name (RO/RU/EN), not keyboard mash/random chars/test?",
+          "Does the name look like a plausible human name (RO/RU/EN; a single first name is enough), not keyboard mash/random chars/test?",
         criteria: {
           true: "Plausible human name.",
           false: "Not a plausible human name / test / gibberish.",
@@ -255,6 +263,12 @@ export async function assessLeadQuality(input: {
       modelVerdictProb,
       duplicatePhone: input.duplicatePhone,
       isTestPsid,
+      schedule: {
+        date: input.preferred_install_date,
+        time: input.preferred_install_time,
+        changed: input.scheduleChanged,
+        wasReschedule: input.wasReschedule,
+      },
     });
     base.score = computed.score;
     base.hardFails = computed.hardFails;
@@ -300,6 +314,12 @@ export async function assessLeadQuality(input: {
       roomsCount: input.affected_rooms_count,
       duplicatePhone: input.duplicatePhone,
       isTestPsid,
+      schedule: {
+        date: input.preferred_install_date,
+        time: input.preferred_install_time,
+        changed: input.scheduleChanged,
+        wasReschedule: input.wasReschedule,
+      },
     });
     base.score = computed.score;
     base.hardFails = computed.hardFails;

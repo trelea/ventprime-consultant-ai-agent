@@ -32,6 +32,7 @@ export function registerLeadFormRoutes(app: Hono): void {
       phone: String(body.phone || ""),
       location_address: String(body.location_address || body.address || ""),
       affected_rooms_count: String(body.affected_rooms_count || ""),
+      preferred_day: String(body.preferred_day || ""),
     };
     const result = validateLeadForm(payload.intent, values);
     if (!result.ok) {
@@ -54,6 +55,7 @@ export function registerLeadFormRoutes(app: Hono): void {
           phone: result.data.phone,
           location_address: result.data.location_address ?? null,
           affected_rooms_count: result.data.affected_rooms_count ?? null,
+          preferred_day: result.data.preferred_day ?? null,
           source: "messenger_form",
         }),
     );

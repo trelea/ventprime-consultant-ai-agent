@@ -64,8 +64,31 @@ async function requestCompletion(
 
     const json = (await res.json()) as {
       choices?: { message?: { content?: string } }[];
+      usage?: Record<string, unknown>;
     };
     const content = json.choices?.[0]?.message?.content?.trim() ?? "";
+    // Token/caching observability (Phase 0 for prompt optimization): prompt
+    // tokens and any provider-reported cached-token counts per call.
+    if (json.usage) {
+      const u = json.usage;
+      const details = (u.prompt_tokens_details ?? {}) as Record<
+        string,
+        unknown
+      >;
+      console.log(
+        "[Chat] usage",
+        JSON.stringify({
+          model: getModel(),
+          prompt_tokens: u.prompt_tokens ?? null,
+          completion_tokens: u.completion_tokens ?? null,
+          total_tokens: u.total_tokens ?? null,
+          cached_tokens: u.cached_tokens ?? details.cached_tokens ?? null,
+          reasoning_tokens:
+            (u.completion_tokens_details as Record<string, unknown> | undefined)
+              ?.reasoning_tokens ?? null,
+        }),
+      );
+    }
     console.log("[Chat] completion ok", {
       model: getModel(),
       contentLen: content.length,

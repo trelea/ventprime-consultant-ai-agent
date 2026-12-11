@@ -11,9 +11,11 @@ import {
   cancelLeadCapture,
   startLeadCapture,
   promptForStep,
+  intentChoiceQuickReplies,
   type LeadIntent,
 } from "../lib/lead.js";
 import {
+  appendMessage,
   getSessionCustomerName,
   loadThread,
   messengerSessionKey,
@@ -28,9 +30,28 @@ import {
   type MsgBuffer,
 } from "../state/messengerState.js";
 import { processMessengerBuffer } from "./messengerBuffer.js";
+import { handleLeadCaptureTurn } from "./messengerLeadCapture.js";
 
 function getPageId(): string {
   return process.env.META_PAGE_ID || "";
+}
+
+/** The customer's button tap as a user message: the webhook echoes the
+ * button title as message text; fall back to the canonical title. */
+function resolveButtonText(
+  evText: string | undefined,
+  intent: "consultation" | "installation_request",
+  lang: string,
+): string {
+  const t = evText?.trim();
+  if (t) return t;
+  const qr = intentChoiceQuickReplies(lang).find(
+    (q) => q.content_type === "text" && q.payload === `lead:intent:${intent}`,
+  );
+  return (
+    qr?.title ||
+    (intent === "installation_request" ? "Cerere instalare" : "Consultație")
+  );
 }
 export async function handleMessengerEvent(ev: MessengerEvent): Promise<void> {
   const psid = ev.sender?.id;
@@ -79,6 +100,85 @@ export async function handleMessengerEvent(ev: MessengerEvent): Promise<void> {
             : null;
       if (intent) {
         const sessionId = messengerSessionKey(psid);
+        // Button tap while data collection is already running for a chosen
+        // intent: never reset the in-progress capture (partial data would be
+        // lost). Same intent -> resend the current form prompt; the OTHER
+        // intent -> change-of-mind switch (handled just below).
+        const existingCapture = getLeadCapture(sessionId);
+        if (existingCapture?.step === "collecting") {
+          // Last choice wins: tapping the OTHER intent's button mid-capture
+          // is a change of mind, not a stale tap. Route it through the
+          // capture turn (same reply/completion logic as typed text, incl.
+          // direct registration when name+phone are already known) with the
+          // tapped intent as an explicit choice. Collected data is kept.
+          if (
+            (existingCapture.intent === "consultation" ||
+              existingCapture.intent === "installation_request") &&
+            intent !== existingCapture.intent
+          ) {
+            const langGuess = (await detectLanguageSmart(
+              ev.message?.text?.trim() || "ro",
+            ).catch(() => "ro")) as "ro" | "ru" | "en";
+            const buttonText = resolveButtonText(
+              ev.message?.text,
+              intent,
+              langGuess,
+            );
+            console.log(
+              "[Lead] intent_switch_button " +
+                JSON.stringify({
+                  ts: new Date().toISOString(),
+                  psid: maskPsid(psid),
+                  sessionId,
+                  fromIntent: existingCapture.intent,
+                  toIntent: intent,
+                }),
+            );
+            await handleLeadCaptureTurn(psid, sessionId, existingCapture, buttonText, {
+              explicitIntent: intent,
+            }).catch((e) =>
+              console.error("[Lead] intent switch capture turn failed", {
+                psid: maskPsid(psid),
+                sessionId,
+                ...errInfo(e),
+              }),
+            );
+            return;
+          }
+          const prompt = promptForStep(existingCapture);
+          if (prompt.quickReplies?.length) {
+            await sendQuickReplies(
+              psid,
+              prompt.reply,
+              prompt.quickReplies,
+            ).catch((e) =>
+              console.error("[Lead] stale intent click form resend failed", {
+                psid: maskPsid(psid),
+                sessionId,
+                ...errInfo(e),
+              }),
+            );
+          } else {
+            await sendTextMessage(psid, prompt.reply).catch((e) =>
+              console.error("[Lead] stale intent click form resend failed", {
+                psid: maskPsid(psid),
+                sessionId,
+                ...errInfo(e),
+              }),
+            );
+          }
+          console.log(
+            "[Lead] intent_click_ignored_collecting " +
+              JSON.stringify({
+                ts: new Date().toISOString(),
+                psid: maskPsid(psid),
+                sessionId,
+                clickedIntent: intent,
+                activeIntent: existingCapture.intent,
+              }),
+          );
+          return;
+        }
         const lang = (await detectLanguageSmart(
           ev.message?.text?.trim() || "ro",
         ).catch(() => "ro")) as "ro" | "ru" | "en";
@@ -103,6 +203,22 @@ export async function handleMessengerEvent(ev: MessengerEvent): Promise<void> {
         const started = startLeadCapture(intent, lang, customerName, seedMessages);
         leadCaptures.set(sessionId, started.state);
         const prompt = promptForStep(started.state);
+        // Persist the choice + form prompt in the thread, like the typed
+        // path does via the buffer: later conversation context and the
+        // lead summary are built from this history and must be able to see
+        // the customer's button choice (append failures never block sending).
+        await appendMessage(
+          sessionId,
+          "user",
+          resolveButtonText(ev.message?.text, intent, lang),
+          null,
+        ).catch(() => {});
+        await appendMessage(
+          sessionId,
+          "assistant",
+          prompt.reply,
+          process.env.CHAT_MODEL || null,
+        ).catch(() => {});
         if (prompt.quickReplies?.length) {
           await sendQuickReplies(psid, prompt.reply, prompt.quickReplies).catch(
             (e) =>
@@ -160,7 +276,7 @@ export async function handleMessengerEvent(ev: MessengerEvent): Promise<void> {
     const sessionId = messengerSessionKey(psid);
 
     // In-chat lead capture (one-shot data collection): only "cancel" is
-    // handled instantly here. All data messages go through the same 5-8s
+    // handled instantly here. All data messages go through the same 5-10s
     // debounce buffer, so a burst of messages is validated in ONE pass.
     const activeCapture = getLeadCapture(sessionId);
     const bufferText = activeCapture
@@ -190,7 +306,9 @@ export async function handleMessengerEvent(ev: MessengerEvent): Promise<void> {
       return;
     }
 
-    // Buffer message and reset debounce timer (5-8s, humanized)
+    // Buffer message and reset debounce timer (5-10s, humanized). Each new
+    // message restarts the timer, so messages sent one by one merge into a
+    // single buffered turn answered with ONE reply.
     let buf = msgBuffers.get(psid);
     if (!buf) {
       buf = createMsgBuffer();
@@ -212,7 +330,7 @@ export async function handleMessengerEvent(ev: MessengerEvent): Promise<void> {
     const b = buf as MsgBuffer;
     b.texts.push(bufferText);
     if (b.timer) clearTimeout(b.timer);
-    const delay = 5000 + Math.floor(Math.random() * 3000);
+    const delay = 5000 + Math.floor(Math.random() * 5000); // uniform 5-10s
     console.log("[Messenger] buffered message", {
       ...meta,
       bufferedCount: b.texts.length,

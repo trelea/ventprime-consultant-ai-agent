@@ -104,6 +104,14 @@ export interface Database {
     quality_raw: string | null;
     is_real_quality: number;
     submitted_payload: string;
+    preferred_install_date: string | null;
+    preferred_install_weekday: string | null;
+    preferred_install_time: string | null;
+    preferred_install_notes: string | null;
+    preferred_install_updated_at: string | null;
+    conversation_summary_ro: string | null;
+    conversation_summary_ru: string | null;
+    conversation_summary_en: string | null;
     telegram_phase_submitted: Generated<number>;
     telegram_message_id: string | null;
   };

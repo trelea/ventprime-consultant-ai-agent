@@ -1,0 +1,14 @@
+{
+  "ro": {
+    "sha256": "8f9cd9611c6ae42102e9b3e864c7464d7e1be9950b6f544bc5ec45a98b22a6f8",
+    "chars": 25377
+  },
+  "ru": {
+    "sha256": "2bd8309b3a838ebacfce7846db86b4d07fe429eceb2de3f49ab441d226226f61",
+    "chars": 25375
+  },
+  "en": {
+    "sha256": "7a13163b0df292805e63c8675e1220ec80a8aac30869799f2b97806833046955",
+    "chars": 25375
+  }
+}
