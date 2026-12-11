@@ -4,7 +4,9 @@ const CHAT_URL = "https://openrouter.ai/api/v1/chat/completions";
 function getModel(): string {
   return process.env.CHAT_MODEL || "openai/gpt-4o-mini";
 }
-const CHAT_TIMEOUT_MS = Number(process.env.CHAT_TIMEOUT_MS) || 45_000;
+// 90s: at 45s a slow-but-healthy provider call was aborted and the whole
+// prompt re-sent on retry (observed live); env override still wins.
+const CHAT_TIMEOUT_MS = Number(process.env.CHAT_TIMEOUT_MS) || 90_000;
 
 export interface ContentBlock {
   type: "text";

@@ -5,6 +5,10 @@ import { openRouterAttributionHeaders } from "./openrouter.js";
 const OPENROUTER_URL = "https://openrouter.ai/api/v1/embeddings";
 const MODEL = "openai/text-embedding-3-small";
 
+export function getEmbeddingModel(): string {
+  return MODEL;
+}
+
 // In-memory embedding cache (embeddings are deterministic for identical text)
 const cache = new Map<string, number[]>();
 

@@ -22,20 +22,25 @@ import {
   messengerSessionKey,
 } from "../lib/sessions.js";
 import {
+  buildUserMediaBlock,
+  mediaTextLimit,
   parseAttachments,
   processAudioMedia,
+  processImageMedia,
+  processVideoMedia,
   recordIncomingMedia,
+  type ParsedAttachment,
 } from "../lib/incomingMedia.js";
 import {
-  msgBuffers,
   processedMids,
-  createMsgBuffer,
   getLeadCapture,
   clearLeadCapture,
   leadCaptures,
-  type MsgBuffer,
+  getTurnCoordinator,
+  type TurnCoordinator,
 } from "../state/messengerState.js";
-import { processMessengerBuffer } from "./messengerBuffer.js";
+// Side-effect import: registers the turn fire handler with the coordinator.
+import "./messengerBuffer.js";
 import { handleLeadCaptureTurn } from "./messengerLeadCapture.js";
 
 function getPageId(): string {
@@ -59,8 +64,41 @@ function resolveButtonText(
     (intent === "installation_request" ? "Cerere instalare" : "Consultație")
   );
 }
-export async function handleMessengerEvent(ev: MessengerEvent): Promise<void> {
+/** Map with bounded concurrency, results in input order. */
+async function mapWithConcurrency<T, R>(
+  items: T[],
+  limit: number,
+  fn: (item: T, index: number) => Promise<R>,
+): Promise<R[]> {
+  const results: R[] = new Array(items.length);
+  let next = 0;
+  async function worker(): Promise<void> {
+    while (next < items.length) {
+      const i = next++;
+      results[i] = await fn(items[i], i);
+    }
+  }
+  const workers = Math.max(1, Math.min(limit, items.length));
+  await Promise.all(Array.from({ length: workers }, () => worker()));
+  return results;
+}
+
+interface AttachmentOutcome {
+  mediaType: ParsedAttachment["mediaType"];
+  failed: boolean;
+  transcript?: string;
+  transcriptModel?: string;
+  block?: string;
+  visionModel?: string;
+  mediaId?: number;
+}
+
+export async function handleMessengerEvent(
+  ev: MessengerEvent,
+  coordinator?: TurnCoordinator,
+): Promise<void> {
   const psid = ev.sender?.id;
+  const coord = coordinator ?? getTurnCoordinator();
   const mid = ev.message?.mid;
   const meta = {
     psid: maskPsid(psid),
@@ -140,9 +178,15 @@ export async function handleMessengerEvent(ev: MessengerEvent): Promise<void> {
                   toIntent: intent,
                 }),
             );
-            await handleLeadCaptureTurn(psid, sessionId, existingCapture, buttonText, {
-              explicitIntent: intent,
-            }).catch((e) =>
+            await handleLeadCaptureTurn(
+              psid,
+              sessionId,
+              existingCapture,
+              buttonText,
+              {
+                explicitIntent: intent,
+              },
+            ).catch((e) =>
               console.error("[Lead] intent switch capture turn failed", {
                 psid: maskPsid(psid),
                 sessionId,
@@ -206,7 +250,12 @@ export async function handleMessengerEvent(ev: MessengerEvent): Promise<void> {
           .filter((m: any) => m?.role === "user")
           .map((m: any) => String(m?.content ?? ""))
           .slice(-6);
-        const started = startLeadCapture(intent, lang, customerName, seedMessages);
+        const started = startLeadCapture(
+          intent,
+          lang,
+          customerName,
+          seedMessages,
+        );
         leadCaptures.set(sessionId, started.state);
         const prompt = promptForStep(started.state);
         // Persist the choice + form prompt in the thread, like the typed
@@ -258,45 +307,115 @@ export async function handleMessengerEvent(ev: MessengerEvent): Promise<void> {
     }
 
     // Attachments: voice notes are downloaded, archived to the private
-    // bucket, and transcribed; the transcript then flows through the exact
-    // same text path below (debounce buffer, lead capture, thread history).
-    // Image/video/file rows are recorded now and processed in a later phase.
+    // bucket, and transcribed; images and videos are downloaded, archived,
+    // and described by a vision model. Transcripts/descriptions then flow
+    // through the exact same text path below (debounce buffer, lead
+    // capture, thread history). Generic files are only recorded.
     const attachments = parseAttachments(ev);
     let mediaIdsForText: number[] = [];
     let audioTranscriptionModel: string | null = null;
-    let hasAudioTranscript = false;
+    let visionModelUsed: string | null = null;
+    let mediaCountForLimit = 0;
     let effectiveText = ev.message?.text?.trim() ?? "";
     if (attachments.length > 0) {
-      const numericSessionId = await getOrCreateSession(
-        messengerSessionKey(psid),
-      ).catch(() => null);
-      if (numericSessionId) {
-        const transcripts: string[] = [];
-        let audioSeen = 0;
-        let audioFailed = 0;
-        for (const att of attachments) {
-          try {
-            if (att.mediaType === "audio") {
-              audioSeen++;
-              const rec = await recordIncomingMedia({
-                sessionId: numericSessionId,
-                mid: mid ?? null,
-                mediaType: "audio",
-                url: att.url,
-              });
-              const processed = await processAudioMedia({
-                mediaId: rec.id,
-                url: att.url,
-                existingTranscript: rec.transcript,
-                existingContentHash: rec.contentHash,
-                existingTranscriptionModel: rec.transcriptionModel,
-              });
-              transcripts.push(processed.transcript);
-              if (!audioTranscriptionModel) {
-                audioTranscriptionModel = processed.model;
+      // Hold back a caption-only debounce timer (Meta usually delivers the
+      // photo and its caption as separate events ~1s apart) until this
+      // media finishes processing — otherwise the caption turn fires
+      // blind and the photo becomes a second, contextless turn.
+      await coord.incPendingMedia(psid);
+      try {
+        const numericSessionId = await getOrCreateSession(
+          messengerSessionKey(psid),
+        ).catch(() => null);
+        if (numericSessionId) {
+          const processOne = async (
+            att: ParsedAttachment,
+          ): Promise<AttachmentOutcome> => {
+            try {
+              if (att.mediaType === "audio") {
+                const rec = await recordIncomingMedia({
+                  sessionId: numericSessionId,
+                  mid: mid ?? null,
+                  mediaType: "audio",
+                  url: att.url,
+                });
+                const processed = await processAudioMedia({
+                  mediaId: rec.id,
+                  url: att.url,
+                  existingTranscript: rec.transcript,
+                  existingContentHash: rec.contentHash,
+                  existingTranscriptionModel: rec.transcriptionModel,
+                });
+                return {
+                  mediaType: "audio",
+                  failed: false,
+                  transcript: processed.transcript,
+                  transcriptModel: processed.model,
+                  mediaId: rec.id,
+                };
               }
-              mediaIdsForText.push(rec.id);
-            } else {
+              if (att.mediaType === "image") {
+                const rec = await recordIncomingMedia({
+                  sessionId: numericSessionId,
+                  mid: mid ?? null,
+                  mediaType: "image",
+                  url: att.url,
+                });
+                const processed = await processImageMedia({
+                  mediaId: rec.id,
+                  url: att.url,
+                  existingDescription: rec.description,
+                  existingContentHash: rec.contentHash,
+                  existingVisionModel: rec.visionModel,
+                  existingVisibleText: rec.visibleText,
+                  existingTags: rec.tags,
+                  existingStructuredJson: rec.structuredJson,
+                });
+                return {
+                  mediaType: "image",
+                  failed: false,
+                  block: buildUserMediaBlock({
+                    mediaType: "image",
+                    mediaId: rec.id,
+                    description: processed.description,
+                    visibleText: processed.visibleText,
+                    structured: processed.structured,
+                  }),
+                  visionModel: processed.model,
+                  mediaId: rec.id,
+                };
+              }
+              if (att.mediaType === "video") {
+                const rec = await recordIncomingMedia({
+                  sessionId: numericSessionId,
+                  mid: mid ?? null,
+                  mediaType: "video",
+                  url: att.url,
+                });
+                const processed = await processVideoMedia({
+                  mediaId: rec.id,
+                  url: att.url,
+                  existingDescription: rec.description,
+                  existingContentHash: rec.contentHash,
+                  existingVisionModel: rec.visionModel,
+                  existingVisibleText: rec.visibleText,
+                  existingTags: rec.tags,
+                  existingStructuredJson: rec.structuredJson,
+                });
+                return {
+                  mediaType: "video",
+                  failed: false,
+                  block: buildUserMediaBlock({
+                    mediaType: "video",
+                    mediaId: rec.id,
+                    description: processed.description,
+                    visibleText: processed.visibleText,
+                    structured: processed.structured,
+                  }),
+                  visionModel: processed.model,
+                  mediaId: rec.id,
+                };
+              }
               const rec = await recordIncomingMedia({
                 sessionId: numericSessionId,
                 mid: mid ?? null,
@@ -304,35 +423,133 @@ export async function handleMessengerEvent(ev: MessengerEvent): Promise<void> {
                 url: att.url,
                 status: "stored",
               });
-              mediaIdsForText.push(rec.id);
+              return {
+                mediaType: att.mediaType,
+                failed: false,
+                mediaId: rec.id,
+              };
+            } catch (e) {
+              console.error("[IncomingMedia] attachment handling failed", {
+                ...errInfo(e),
+                mediaType: att.mediaType,
+              });
+              return { mediaType: att.mediaType, failed: true };
             }
-          } catch (e) {
-            console.error("[IncomingMedia] attachment handling failed", {
-              ...errInfo(e),
-              mediaType: att.mediaType,
-            });
-            if (att.mediaType === "audio") audioFailed++;
+          };
+
+          // Bounded concurrency per type, groups run concurrently and
+          // results are reassembled in attachment order below: images 3
+          // (latency ≈ slowest call instead of the sum), audio 2, videos 1
+          // (each can be 25MB of base64 in Worker memory), files trivial.
+          const outcomes: AttachmentOutcome[] = new Array(attachments.length);
+          const byType = (t: ParsedAttachment["mediaType"]) =>
+            attachments
+              .map((att, i) => ({ att, i }))
+              .filter((x) => x.att.mediaType === t);
+          await Promise.all([
+            mapWithConcurrency(byType("image"), 3, async ({ att, i }) => {
+              outcomes[i] = await processOne(att);
+            }),
+            mapWithConcurrency(byType("audio"), 2, async ({ att, i }) => {
+              outcomes[i] = await processOne(att);
+            }),
+            mapWithConcurrency(byType("video"), 1, async ({ att, i }) => {
+              outcomes[i] = await processOne(att);
+            }),
+            mapWithConcurrency(byType("file"), 8, async ({ att, i }) => {
+              outcomes[i] = await processOne(att);
+            }),
+          ]);
+
+          const transcripts: string[] = [];
+          const mediaBlocks: string[] = [];
+          let audioSeen = 0;
+          let audioFailed = 0;
+          let imageSeen = 0;
+          let imageFailed = 0;
+          let videoSeen = 0;
+          let videoFailed = 0;
+          for (const oc of outcomes) {
+            if (oc.mediaType === "audio") {
+              audioSeen++;
+              if (oc.failed) audioFailed++;
+              else {
+                if (oc.transcript) transcripts.push(oc.transcript);
+                if (!audioTranscriptionModel && oc.transcriptModel)
+                  audioTranscriptionModel = oc.transcriptModel;
+                if (oc.mediaId != null) mediaIdsForText.push(oc.mediaId);
+              }
+            } else if (oc.mediaType === "image") {
+              imageSeen++;
+              if (oc.failed) imageFailed++;
+              else {
+                if (oc.block) mediaBlocks.push(oc.block);
+                if (!visionModelUsed && oc.visionModel)
+                  visionModelUsed = oc.visionModel;
+                if (oc.mediaId != null) mediaIdsForText.push(oc.mediaId);
+              }
+            } else if (oc.mediaType === "video") {
+              videoSeen++;
+              if (oc.failed) videoFailed++;
+              else {
+                if (oc.block) mediaBlocks.push(oc.block);
+                if (!visionModelUsed && oc.visionModel)
+                  visionModelUsed = oc.visionModel;
+                if (oc.mediaId != null) mediaIdsForText.push(oc.mediaId);
+              }
+            } else if (!oc.failed && oc.mediaId != null) {
+              mediaIdsForText.push(oc.mediaId);
+            }
+          }
+          mediaCountForLimit = transcripts.length + mediaBlocks.length;
+          if (transcripts.length > 0 || mediaBlocks.length > 0) {
+            effectiveText = [effectiveText, ...transcripts, ...mediaBlocks]
+              .filter(Boolean)
+              .join("\n")
+              .trim();
+          } else if (
+            audioSeen > 0 &&
+            audioFailed === audioSeen &&
+            !effectiveText
+          ) {
+            await sendTextMessage(
+              psid,
+              "Nu am putut transcrie mesajul vocal. Te rog trimite întrebarea ca text sau încearcă din nou cu un mesaj vocal mai clar.",
+            ).catch(() => {});
+            return;
+          } else if (!effectiveText && audioSeen === 0) {
+            const imageAllFailed = imageSeen > 0 && imageFailed === imageSeen;
+            const videoAllFailed = videoSeen > 0 && videoFailed === videoSeen;
+            if (imageAllFailed && videoAllFailed) {
+              await sendTextMessage(
+                psid,
+                "Am primit fotografia și videoclipul, dar nu le-am putut vedea clar. Te rog trimite o fotografie mai clară, un clip mai scurt sau descrie pe scurt ce se vede în ele.",
+              ).catch(() => {});
+              return;
+            }
+            if (imageAllFailed) {
+              await sendTextMessage(
+                psid,
+                "Am primit fotografia, dar nu am putut-o vedea clar. Te rog trimite o fotografie mai clară, mai de aproape, sau descrie ce se vede în ea.",
+              ).catch(() => {});
+              return;
+            }
+            if (videoAllFailed) {
+              await sendTextMessage(
+                psid,
+                "Am primit videoclipul, dar nu l-am putut analiza. Te rog trimite un clip mai scurt și mai clar, o fotografie a zonei, sau descrie pe scurt ce vrei să știu.",
+              ).catch(() => {});
+              return;
+            }
+            await sendTextMessage(
+              psid,
+              "Am primit fișierul. Momentan pot procesa mesaje text, vocale și fotografii — te rog descrie pe scurt ce vrei să știu, trimite un mesaj vocal sau o fotografie.",
+            ).catch(() => {});
+            return;
           }
         }
-        if (transcripts.length > 0) {
-          hasAudioTranscript = true;
-          effectiveText = [effectiveText, ...transcripts]
-            .filter(Boolean)
-            .join(" ")
-            .trim();
-        } else if (audioSeen > 0 && audioFailed === audioSeen && !effectiveText) {
-          await sendTextMessage(
-            psid,
-            "Nu am putut transcrie mesajul vocal. Te rog trimite întrebarea ca text sau încearcă din nou cu un mesaj vocal mai clar.",
-          ).catch(() => {});
-          return;
-        } else if (!effectiveText && audioSeen === 0) {
-          await sendTextMessage(
-            psid,
-            "Am primit fișierul. Momentan pot procesa mesaje text și vocale — te rog descrie pe scurt ce vrei să știu sau trimite un mesaj vocal.",
-          ).catch(() => {});
-          return;
-        }
+      } finally {
+        await coord.decPendingMedia(psid).catch(() => {});
       }
     }
 
@@ -341,12 +558,13 @@ export async function handleMessengerEvent(ev: MessengerEvent): Promise<void> {
       console.log("[Messenger] non-text message received", meta);
       await sendTextMessage(
         psid,
-        "I can only help with text or voice messages for now. Please send your question as text or as a voice message.",
+        "I can only help with text, voice, or photo messages for now. Please send your question as text, as a voice message, or as a photo.",
       );
       return;
     }
     const cleaned = text.replace(/[\u0000-\u001F\u007F]/g, "").trim();
-    const maxTextLen = hasAudioTranscript ? 4000 : 2000;
+    const maxTextLen =
+      mediaCountForLimit > 0 ? mediaTextLimit(mediaCountForLimit) : 2000;
     if (!cleaned || cleaned.length > maxTextLen) {
       console.warn("[Messenger] invalid text length", {
         ...meta,
@@ -392,58 +610,37 @@ export async function handleMessengerEvent(ev: MessengerEvent): Promise<void> {
       return;
     }
 
-    // Buffer message and reset debounce timer (5-10s, humanized). Each new
-    // message restarts the timer, so messages sent one by one merge into a
-    // single buffered turn answered with ONE reply.
-    let buf = msgBuffers.get(psid);
-    if (!buf) {
-      buf = createMsgBuffer();
-      msgBuffers.set(psid, buf);
-    } else {
-      if (buf.timer) clearTimeout(buf.timer);
+    // Buffer message and (re)arm the debounce timer (5-10s, humanized).
+    // Each new message restarts the timer, so messages sent one by one
+    // merge into a single buffered turn answered with ONE reply. The
+    // coordinator owns the mechanics: in-memory timer on Node, Durable
+    // Object alarm on Workers (survives isolate eviction; see
+    // do/messengerTurn.ts). Deferral while sibling media is in flight is
+    // handled inside the coordinator implementations.
+    const delay = 5000 + Math.floor(Math.random() * 5000); // uniform 5-10s
+    const bufferedBefore =
+      (await coord.peekBuffer(psid))?.texts.length ?? 0;
+    if (bufferedBefore > 0) {
       console.log("[Messenger] debounce reset, replacing pending buffer", {
         ...meta,
-        bufferedBefore: buf.texts.length,
+        bufferedBefore,
       });
-      buf.resolveDone();
-      let resolveDone!: () => void;
-      const done = new Promise<void>((resolve) => {
-        resolveDone = resolve;
-      });
-      buf.done = done;
-      buf.resolveDone = resolveDone;
     }
-    const b = buf as MsgBuffer;
-    b.texts.push(bufferText);
-    if (mediaIdsForText.length > 0) {
-      const textIndex = b.texts.length - 1;
-      for (const mediaId of mediaIdsForText) {
-        b.mediaLinks.push({ textIndex, mediaId });
-      }
-    }
-    if (audioTranscriptionModel) {
-      b.transcriptionModel = audioTranscriptionModel;
-    }
-    if (b.timer) clearTimeout(b.timer);
-    const delay = 5000 + Math.floor(Math.random() * 5000); // uniform 5-10s
     console.log("[Messenger] buffered message", {
       ...meta,
-      bufferedCount: b.texts.length,
+      bufferedCount: bufferedBefore + 1,
       delayMs: delay,
     });
-    b.timer = setTimeout(() => {
-      console.log("[Messenger] debounce timer fired", {
-        psid: maskPsid(psid),
-        bufferedCount: b.texts.length,
-      });
-      processMessengerBuffer(psid).catch((e) =>
-        console.error("[Messenger] processMessengerBuffer unhandled error", {
-          psid: maskPsid(psid),
-          ...errInfo(e),
-        }),
-      );
-    }, delay);
-    return b.done;
+    return coord.enqueueText(
+      psid,
+      {
+        text: bufferText,
+        mediaIds: mediaIdsForText,
+        transcriptionModel: audioTranscriptionModel,
+        visionModel: visionModelUsed,
+      },
+      delay,
+    );
   } catch (err) {
     console.error("[Messenger] handleMessengerEvent error", {
       ...meta,

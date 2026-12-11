@@ -79,11 +79,13 @@ import {
 } from "../lib/sessions.js";
 import {
   leadCaptures,
-  msgBuffers,
   sentMediaGroups,
   leadContexts,
   getLeadCapture,
   clearLeadCapture,
+  getTurnCoordinator,
+  setTurnFireHandler,
+  type TurnCoordinator,
 } from "../state/messengerState.js";
 import {
   getLatestLeadSubmission,
@@ -92,16 +94,28 @@ import {
   updateLeadSubmission,
 } from "../lib/leadSubmission.js";
 import { handleLeadCaptureTurn } from "./messengerLeadCapture.js";
-import { linkMediaToMessage } from "../lib/incomingMedia.js";
-export async function processMessengerBuffer(psid: string): Promise<void> {
-  const buf = msgBuffers.get(psid);
-  if (!buf) {
+import {
+  linkMediaToMessage,
+  mediaTextLimit,
+  stripUserMediaBlocks,
+} from "../lib/incomingMedia.js";
+// Debounce timers (memory coordinator) and DO alarms route here.
+setTurnFireHandler((psid, coord) => processMessengerBuffer(psid, coord));
+
+export async function processMessengerBuffer(
+  psid: string,
+  coordinator?: TurnCoordinator,
+): Promise<void> {
+  const coord = coordinator ?? getTurnCoordinator();
+  const taken = await coord.takeBuffer(psid);
+  if (!taken) {
     console.warn("[Messenger] processMessengerBuffer: no buffer found", {
       psid: maskPsid(psid),
     });
     return;
   }
-  msgBuffers.delete(psid);
+  const buf = taken.snapshot;
+  const settle = taken.settle;
   console.log("[Messenger] processMessengerBuffer start", {
     psid: maskPsid(psid),
     textCount: buf.texts.length,
@@ -113,7 +127,7 @@ export async function processMessengerBuffer(psid: string): Promise<void> {
       console.warn("[Messenger] processMessengerBuffer: empty combined text", {
         psid: maskPsid(psid),
       });
-      buf.resolveDone();
+      settle();
       return;
     }
 
@@ -121,7 +135,12 @@ export async function processMessengerBuffer(psid: string): Promise<void> {
     void sendTypingOn(psid);
 
     const cleaned = combined.replace(/[\u0000-\u001F\u007F]/g, "").trim();
-    if (!cleaned || cleaned.length > 4000) {
+    // Same media-scaled budget as the per-event gate (messengerEvents):
+    // a multi-photo turn legitimately exceeds the old flat 4000 here too.
+    const textLimit = buf.mediaLinks?.length
+      ? mediaTextLimit(buf.mediaLinks.length)
+      : 4000;
+    if (!cleaned || cleaned.length > textLimit) {
       console.warn(
         "[Messenger] processMessengerBuffer: invalid cleaned text length",
         {
@@ -140,7 +159,9 @@ export async function processMessengerBuffer(psid: string): Promise<void> {
     // appends it. The link is best-effort: the transcript text itself is
     // already persisted as the message content.
     let mediaLinked = false;
-    const linkPendingMedia = async (messageId: number | null): Promise<void> => {
+    const linkPendingMedia = async (
+      messageId: number | null,
+    ): Promise<void> => {
       if (mediaLinked || !messageId || !buf.mediaLinks?.length) return;
       mediaLinked = true;
       for (const link of buf.mediaLinks) {
@@ -148,13 +169,24 @@ export async function processMessengerBuffer(psid: string): Promise<void> {
       }
     };
 
+    // Model that produced this turn's non-text content (voice transcript
+    // and/or image description), mirrored into chat_messages.model_used.
+    const turnModel = buf.transcriptionModel ?? buf.visionModel;
+    // Customer's own words only (no <user_media> machine descriptions).
+    // Used for language detection and every keyword heuristic / lead
+    // sub-call below; the full text (with descriptions) still goes to the
+    // main prompt, retrieval, and chat history.
+    const cleanedForLang = stripUserMediaBlocks(cleaned)
+      .replace(/\s+/g, " ")
+      .trim();
+
     // In-chat lead capture: one-shot data collection. The customer may send
     // ALL requested data in one message or across several; the debounce above
     // merges bursts so we extract + validate everything in a single pass.
     const latestLead = await getLatestLeadSubmission(sessionId);
     const leadSubmitted = !!latestLead;
     const leadElapsedMinutes = getLeadElapsedMinutes(latestLead?.created_at);
-    const lateContactComplaint = isLateContactComplaint(cleaned);
+    const lateContactComplaint = isLateContactComplaint(cleanedForLang);
     let activeCapture = getLeadCapture(sessionId);
     if (activeCapture && leadSubmitted) {
       clearLeadCapture(sessionId);
@@ -164,7 +196,7 @@ export async function processMessengerBuffer(psid: string): Promise<void> {
     // Status complaint: "nobody called / 60 minutes passed". Never re-register,
     // never ask for data again, never assume a system/data error.
     if (lateContactComplaint && leadSubmitted) {
-      const language = await detectLanguageSmart(cleaned);
+      const language = await detectLanguageSmart(cleanedForLang || cleaned);
       const reply = buildLateContactReply({
         lang: language,
         leadSubmitted: true,
@@ -181,7 +213,13 @@ export async function processMessengerBuffer(psid: string): Promise<void> {
             createdAt: latestLead?.created_at ?? null,
           }),
       );
-      const _uid = await appendMessage(sessionId, "user", cleaned, buf.transcriptionModel).catch(() => null); await linkPendingMedia(_uid);
+      const _uid = await appendMessage(
+        sessionId,
+        "user",
+        cleaned,
+        turnModel,
+      ).catch(() => null);
+      await linkPendingMedia(_uid);
       await appendMessage(
         sessionId,
         "assistant",
@@ -199,7 +237,7 @@ export async function processMessengerBuffer(psid: string): Promise<void> {
     }
 
     if (lateContactComplaint && !leadSubmitted && !activeCapture) {
-      const language = await detectLanguageSmart(cleaned);
+      const language = await detectLanguageSmart(cleanedForLang || cleaned);
       const reply = buildLateContactReply({
         lang: language,
         leadSubmitted: false,
@@ -214,7 +252,13 @@ export async function processMessengerBuffer(psid: string): Promise<void> {
             language,
           }),
       );
-      const _uid = await appendMessage(sessionId, "user", cleaned, buf.transcriptionModel).catch(() => null); await linkPendingMedia(_uid);
+      const _uid = await appendMessage(
+        sessionId,
+        "user",
+        cleaned,
+        turnModel,
+      ).catch(() => null);
+      await linkPendingMedia(_uid);
       await appendMessage(
         sessionId,
         "assistant",
@@ -236,10 +280,11 @@ export async function processMessengerBuffer(psid: string): Promise<void> {
       leadSubmitted &&
       !activeCapture &&
       latestLead &&
-      !looksLikeQuestion(cleaned)
+      cleanedForLang &&
+      !looksLikeQuestion(cleanedForLang)
     ) {
       try {
-        const langCorr = await detectLanguageSmart(cleaned);
+        const langCorr = await detectLanguageSmart(cleanedForLang || cleaned);
         const langNorm = (
           langCorr === "ru" || langCorr === "en" ? langCorr : "ro"
         ) as "ro" | "ru" | "en";
@@ -248,7 +293,7 @@ export async function processMessengerBuffer(psid: string): Promise<void> {
             ? "installation_request"
             : "consultation") as any,
           lang: langNorm,
-          messages: [cleaned],
+          messages: [cleanedForLang],
         });
         const f = extracted.fields || {};
         const hasCorrection =
@@ -268,11 +313,11 @@ export async function processMessengerBuffer(psid: string): Promise<void> {
           } = {};
           if (
             latestLead.intent === "installation_request" &&
-            looksLikeSchedulePreference(cleaned)
+            looksLikeSchedulePreference(cleanedForLang)
           ) {
             try {
               const sr = await extractPreferredInstallSchedule({
-                messages: [cleaned],
+                messages: [cleanedForLang],
                 lang: langNorm,
               });
               if (sr.status === "valid" || sr.status === "partial") {
@@ -309,7 +354,13 @@ export async function processMessengerBuffer(psid: string): Promise<void> {
               : langNorm === "en"
                 ? "Done, I've updated your request details. Our specialist will contact you by phone."
                 : "Gata, am actualizat datele solicitării. Specialistul vă va contacta telefonic.";
-          const _uid = await appendMessage(sessionId, "user", cleaned, buf.transcriptionModel).catch(() => null); await linkPendingMedia(_uid);
+          const _uid = await appendMessage(
+            sessionId,
+            "user",
+            cleaned,
+            turnModel,
+          ).catch(() => null);
+          await linkPendingMedia(_uid);
           await appendMessage(
             sessionId,
             "assistant",
@@ -342,11 +393,14 @@ export async function processMessengerBuffer(psid: string): Promise<void> {
       leadSubmitted &&
       !activeCapture &&
       latestLead &&
+      cleanedForLang &&
       latestLead.intent === "installation_request" &&
-      looksLikeSchedulePreference(cleaned)
+      looksLikeSchedulePreference(cleanedForLang)
     ) {
       try {
-        const languageSched = await detectLanguageSmart(cleaned);
+        const languageSched = await detectLanguageSmart(
+          cleanedForLang || cleaned,
+        );
         const langSched = (
           languageSched === "ru" || languageSched === "en"
             ? languageSched
@@ -374,7 +428,7 @@ export async function processMessengerBuffer(psid: string): Promise<void> {
           contextMessages.push(`[Preferință deja salvată: ${parts}]`);
         }
         const scheduleResult = await extractPreferredInstallSchedule({
-          messages: [...contextMessages, cleaned],
+          messages: [...contextMessages, cleanedForLang],
           lang: langSched,
         });
 
@@ -429,7 +483,13 @@ export async function processMessengerBuffer(psid: string): Promise<void> {
         // invalid / not_schedule: fall through silently (optional field).
 
         if (replySched) {
-          const _uid = await appendMessage(sessionId, "user", cleaned, buf.transcriptionModel).catch(() => null); await linkPendingMedia(_uid);
+          const _uid = await appendMessage(
+            sessionId,
+            "user",
+            cleaned,
+            turnModel,
+          ).catch(() => null);
+          await linkPendingMedia(_uid);
           await appendMessage(
             sessionId,
             "assistant",
@@ -479,15 +539,24 @@ export async function processMessengerBuffer(psid: string): Promise<void> {
         {
           leadSubmitted,
           mediaIds: buf.mediaLinks.map((l) => l.mediaId),
-          transcriptionModel: buf.transcriptionModel,
+          transcriptionModel: turnModel,
         },
       );
       if (handled) return;
       // Fall through to normal conversational answer (question asked during capture).
     }
 
-    let language = await detectLanguageSmart(cleaned);
     const thread = await loadThread(sessionId, 14);
+    // Photo-only turn: no customer words to detect from — fall back to the
+    // last user thread text (also stripped of media blocks), else RO.
+    const langSource =
+      cleanedForLang ||
+      stripUserMediaBlocks(
+        String(
+          [...thread].reverse().find((m) => m.role === "user")?.content ?? "",
+        ),
+      ).trim();
+    let language = langSource ? await detectLanguageSmart(langSource) : "ro";
     const lastAssistantText = [...thread]
       .reverse()
       .find((m) => m.role === "assistant")?.content
@@ -522,7 +591,7 @@ export async function processMessengerBuffer(psid: string): Promise<void> {
       try {
         // Skip media during lead capture / consultation-request stage (final funnel step).
         const earlyLead = detectLeadIntent({
-          userText: cleaned,
+          userText: cleanedForLang,
           previousAssistantText: lastAssistantText,
           language,
         });
@@ -757,10 +826,10 @@ export async function processMessengerBuffer(psid: string): Promise<void> {
 
       // Do not let kitchen-hood service chunks steer the reply unless the user raised the topic.
       const hoodUserText = [
-        cleaned,
+        cleanedForLang,
         ...thread
           .filter((m: any) => m?.role === "user")
-          .map((m: any) => String(m?.content ?? "")),
+          .map((m: any) => stripUserMediaBlocks(String(m?.content ?? ""))),
       ].join(" ");
       if (!userMentionedKitchenHood(hoodUserText)) {
         for (let i = pool.length - 1; i >= 0; i--) {
@@ -906,10 +975,10 @@ export async function processMessengerBuffer(psid: string): Promise<void> {
         reply = await regenerateWithoutWindowTypeQuestion(messages, reply);
       }
       const hoodUserTextGuard = [
-        cleaned,
+        cleanedForLang,
         ...thread
           .filter((m: any) => m?.role === "user")
-          .map((m: any) => String(m?.content ?? "")),
+          .map((m: any) => stripUserMediaBlocks(String(m?.content ?? ""))),
       ].join(" ");
       if (
         (await userNeedsHoodTermClarification(hoodUserTextGuard)) &&
@@ -987,7 +1056,7 @@ export async function processMessengerBuffer(psid: string): Promise<void> {
       sessionId,
       "user",
       combined,
-      buf.transcriptionModel,
+      turnModel,
     );
     await linkPendingMedia(_mainUid);
 
@@ -1003,7 +1072,7 @@ export async function processMessengerBuffer(psid: string): Promise<void> {
     });
     try {
       const lead = detectLeadIntent({
-        userText: cleaned,
+        userText: cleanedForLang,
         assistantReply: safeReply,
         previousAssistantText: lastAssistantText,
         language,
@@ -1055,7 +1124,7 @@ export async function processMessengerBuffer(psid: string): Promise<void> {
         if (maybeHandoffCta) {
           const decision = await decideLeadIntentFallback({
             language,
-            userText: cleaned,
+            userText: cleanedForLang,
             assistantReply: normalizedReply,
             previousAssistantText: lastAssistantText,
             deterministicReasons: lead.reasons,
@@ -1543,6 +1612,6 @@ export async function processMessengerBuffer(psid: string): Promise<void> {
     console.log("[Messenger] processMessengerBuffer done", {
       psid: maskPsid(psid),
     });
-    buf.resolveDone();
+    settle();
   }
 }

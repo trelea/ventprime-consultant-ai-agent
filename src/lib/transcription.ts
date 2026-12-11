@@ -39,10 +39,23 @@ function getPageToken(): string {
   );
 }
 
+export interface DownloadAttachmentOptions {
+  /** Size cap in bytes (default: audioMaxBytes(), the historical behavior). */
+  maxBytes?: number;
+  /** MIME fallback when the CDN sends no Content-Type (default "audio/mp4"). */
+  defaultMimeType?: string;
+  /** Label for size errors, e.g. "image" (default "audio"). */
+  kindLabel?: string;
+}
+
 // Messenger attachment URLs are pre-signed Meta CDN links; some require the
 // page token. Try plain first, then with the token header/query.
-export async function downloadAttachment(url: string): Promise<DownloadedAudio> {
-  const max = audioMaxBytes();
+export async function downloadAttachment(
+  url: string,
+  opts: DownloadAttachmentOptions = {},
+): Promise<DownloadedAudio> {
+  const max = opts.maxBytes ?? audioMaxBytes();
+  const kind = opts.kindLabel ?? "audio";
   const attempts: Array<{ url: string; headers: Record<string, string> }> = [
     { url, headers: {} },
   ];
@@ -76,17 +89,20 @@ export async function downloadAttachment(url: string): Promise<DownloadedAudio> 
       }
       const buf = Buffer.from(await res.arrayBuffer());
       if (buf.length > max) {
-        throw new Error(`audio too large (${buf.length} bytes > ${max})`);
+        throw new Error(`${kind} too large (${buf.length} bytes > ${max})`);
       }
-      if (buf.length === 0) throw new Error("audio download returned 0 bytes");
+      if (buf.length === 0)
+        throw new Error(`${kind} download returned 0 bytes`);
       const mimeType =
-        res.headers.get("content-type")?.split(";")[0].trim() || "audio/mp4";
+        res.headers.get("content-type")?.split(";")[0].trim() ||
+        opts.defaultMimeType ||
+        "audio/mp4";
       return { bytes: buf, mimeType };
     } catch (err) {
       lastErr = err;
       // Size/empty errors are definitive; only retry on transport/HTTP issues.
       const msg = err instanceof Error ? err.message : String(err);
-      if (msg.startsWith("audio too large") || msg.includes("0 bytes")) throw err;
+      if (msg.includes("too large") || msg.includes("0 bytes")) throw err;
     }
   }
   throw lastErr instanceof Error
@@ -156,7 +172,9 @@ async function requestTranscription(
     });
     if (!res.ok) {
       const body = await res.text().catch(() => "");
-      throw new Error(`OpenRouter transcription failed (${res.status}): ${body.slice(0, 500)}`);
+      throw new Error(
+        `OpenRouter transcription failed (${res.status}): ${body.slice(0, 500)}`,
+      );
     }
     const json = (await res.json()) as {
       text?: string;

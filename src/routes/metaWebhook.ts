@@ -135,14 +135,41 @@ export function registerMetaRoutes(app: Hono): void {
     // Process replies asynchronously so Meta gets a fast 200 OK
     const processPromise = (async () => {
       for (const ev of events) {
-        try {
-          await handleMessengerEvent(ev);
-        } catch (err) {
-          console.error("[Messenger] messenger handler failed", {
-            ...errInfo(err),
-            mid: ev.message?.mid ?? null,
-            psid: maskPsid(ev.sender?.id),
-          });
+        // Durable Object path (Workers prod): hand the event to the
+        // per-PSID DO, which persists it and processes it from its alarm
+        // (debounce buffer + pending-media coordination survive isolate
+        // eviction and the 30s waitUntil limit). Any DO failure falls back
+        // to inline handling so a broken DO deploy can't eat messages.
+        const doBinding = (c as any).env?.MESSENGER_DO;
+        const evPsid = ev.sender?.id;
+        let handedOff = false;
+        if (doBinding && evPsid) {
+          try {
+            const stub = doBinding.get(doBinding.idFromName(evPsid));
+            const res = await stub.fetch("https://messenger-do/enqueue", {
+              method: "POST",
+              headers: { "content-type": "application/json" },
+              body: JSON.stringify({ ev }),
+            });
+            if (!res.ok) throw new Error(`DO enqueue failed (${res.status})`);
+            handedOff = true;
+          } catch (err) {
+            console.error(
+              "[Meta] DO enqueue failed, falling back to inline handling",
+              { ...errInfo(err), psid: maskPsid(evPsid) },
+            );
+          }
+        }
+        if (!handedOff) {
+          try {
+            await handleMessengerEvent(ev);
+          } catch (err) {
+            console.error("[Messenger] messenger handler failed", {
+              ...errInfo(err),
+              mid: ev.message?.mid ?? null,
+              psid: maskPsid(ev.sender?.id),
+            });
+          }
         }
       }
       for (const ev of commentEvents) {
@@ -276,14 +303,37 @@ export function registerMetaRoutes(app: Hono): void {
     );
     const processPromise = (async () => {
       for (const ev of events) {
-        try {
-          await handleMessengerEvent(ev);
-        } catch (err) {
-          console.error("[Messenger] messenger handler failed", {
-            ...errInfo(err),
-            mid: ev.message?.mid ?? null,
-            psid: maskPsid(ev.sender?.id),
-          });
+        // Durable Object dispatch (see the /webhook/meta handler above).
+        const doBinding = (c as any).env?.MESSENGER_DO;
+        const evPsid = ev.sender?.id;
+        let handedOff = false;
+        if (doBinding && evPsid) {
+          try {
+            const stub = doBinding.get(doBinding.idFromName(evPsid));
+            const res = await stub.fetch("https://messenger-do/enqueue", {
+              method: "POST",
+              headers: { "content-type": "application/json" },
+              body: JSON.stringify({ ev }),
+            });
+            if (!res.ok) throw new Error(`DO enqueue failed (${res.status})`);
+            handedOff = true;
+          } catch (err) {
+            console.error(
+              "[Meta] DO enqueue failed, falling back to inline handling",
+              { ...errInfo(err), psid: maskPsid(evPsid) },
+            );
+          }
+        }
+        if (!handedOff) {
+          try {
+            await handleMessengerEvent(ev);
+          } catch (err) {
+            console.error("[Messenger] messenger handler failed", {
+              ...errInfo(err),
+              mid: ev.message?.mid ?? null,
+              psid: maskPsid(ev.sender?.id),
+            });
+          }
         }
       }
       for (const ev of commentEvents) {

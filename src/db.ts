@@ -49,6 +49,18 @@ export interface Database {
     language: string | null;
     transcription_model: string | null;
     transcript: string | null;
+    // Vision analysis (images first). embedding is a text embedding of
+    // description (JSON number[]), same convention as documents.embedding.
+    description: string | null;
+    visible_text: string | null;
+    tags: string | null;
+    structured_json: string | null;
+    vision_model: string | null;
+    embedding: string | null;
+    embedding_model: string | null;
+    embedding_dim: number | null;
+    width: number | null;
+    height: number | null;
     status: Generated<string>;
     error: string | null;
     created_at: Generated<string>;
@@ -164,15 +176,32 @@ function createDb(): Kysely<Database> {
   });
 }
 
-// Module-live binding: other modules import `db` and will see updates after resetDb().
-export let db = createDb();
+let realDb: Kysely<Database> | null = null;
+
+function ensureDb(): Kysely<Database> {
+  if (!realDb) realDb = createDb();
+  return realDb;
+}
+
+// Lazy proxy: importing this module must not require the Turso env to exist
+// yet. The Workers entry statically exports the Durable Object class, whose
+// import graph includes this module — eager client creation at import time
+// crashed worker startup before any fetch handler could set process.env.
+// First property access creates the real client from the then-current env.
+export const db: Kysely<Database> = new Proxy({} as Kysely<Database>, {
+  get(_target, prop) {
+    const real = ensureDb();
+    const value = Reflect.get(real, prop, real);
+    return typeof value === "function" ? value.bind(real) : value;
+  },
+});
 
 // Cloudflare Workers reuse module scope across requests; libsql keeps request-bound
 // internal promises, so recreate the client per request to avoid cross-request errors.
 export function resetDb(): void {
-  db = createDb();
+  realDb = null;
 }
 
 export async function closeDb(): Promise<void> {
-  await db.destroy();
+  if (realDb) await realDb.destroy();
 }

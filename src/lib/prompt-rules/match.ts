@@ -60,7 +60,9 @@ export const recuperatorMatcher = (ctx: RuleContext): boolean =>
   RECUPERATOR_RE.test(combined(ctx));
 
 export const photosMatcher = (ctx: RuleContext): boolean =>
-  Boolean(ctx.isPriceQuery) || PHOTOS_TOPIC_RE.test(combined(ctx));
+  Boolean(ctx.isPriceQuery) ||
+  combined(ctx).includes("<user_media") ||
+  PHOTOS_TOPIC_RE.test(combined(ctx));
 
 export const preferredInstallDateMatcher = (ctx: RuleContext): boolean =>
   // Installation only: never inject the preferred-day rule for a plain

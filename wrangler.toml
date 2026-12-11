@@ -5,6 +5,7 @@ compatibility_flags = ["nodejs_compat"]
 
 [vars]
 NODE_ENV = "production"
+CHAT_TIMEOUT_MS = "90000"
 STYLE_DECISION_ENABLED = "true"
 STYLE_MAX_CHUNKS = "2"
 STYLE_SPLIT_MIN_CHARS = "320"
@@ -28,3 +29,13 @@ enabled = true
 
 [triggers]
 crons = ["*/5 * * * *"]
+
+# Per-PSID durable turn coordination (debounce buffer + alarms survive
+# isolate eviction; see src/do/messengerTurn.ts).
+[[durable_objects.bindings]]
+name = "MESSENGER_DO"
+class_name = "MessengerTurnDO"
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["MessengerTurnDO"]
