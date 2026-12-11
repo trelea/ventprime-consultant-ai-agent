@@ -943,7 +943,11 @@ export async function processMessengerBuffer(psid: string): Promise<void> {
         language,
       });
       const replyContactHint = hasContactHint(safeReply);
-      if (!lead.isLead && replyContactHint) {
+      if (
+        !lead.isLead &&
+        replyContactHint &&
+        !lead.reasons.includes("informational_question_no_capture")
+      ) {
         lead.isLead = true;
         lead.reasons.push("assistant_contact_hint");
         if (lead.intent === "unknown") {
@@ -975,7 +979,8 @@ export async function processMessengerBuffer(psid: string): Promise<void> {
         !existingCapture &&
         !leadSubmitted &&
         !hasDanglingPromise &&
-        !lateContactComplaint
+        !lateContactComplaint &&
+        !lead.reasons.includes("informational_question_no_capture")
       ) {
         const maybeHandoffCta =
           /(?:свяж(?:емся|итесь|усь)|перезвон|позвон|консультац|оформ|заявк|запис|звонок|специалист|мастер|менеджер|contact(?:ați|ati)?-?ne|v(?:ă|a)\s+contact(?:ă|a)m|te\s+contact(?:ă|a)m|ne\s+pute(?:ț|t)i\s+contacta|programare|consulta(?:ț|t)ie|instal(?:are|ație)|cerere|call you|reach out|get in touch|installation request|consultation)/i.test(

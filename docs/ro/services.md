@@ -38,6 +38,8 @@ Vindem și instalăm la cheie sisteme de ventilație naturală pentru apartament
 - Dacă peretele depășește 50 cm, prețul poate crește cu câteva sute de lei; specialistul confirmă diferența.
 - Dacă grosimea este necunoscută, oferim prețul de bază și confirmăm detaliile la evaluare.
 - Costul final se confirmă în funcție de materialul și grosimea peretelui.
+- Instalarea unei supape standard într-o gaură existentă și compatibilă (fără lucrări suplimentare de găurire): **800 MDL / punct**. Compatibilitatea o verifică specialistul la fața locului.
+- Oferim și deschideri de ventilație pentru încăperile cu centrale termice pe gaz (de regulă un singur punct). Amplasarea, dimensiunea și tipul ventilației, precum și respectarea cerințelor de siguranță pentru instalația de gaz, sunt stabilite/verificate la fața locului de un specialist autorizat; nu garantăm că o supapă standard este suficientă pentru aceste cerințe. Detalii și întrebări specifice: vezi documentul „Cazuri speciale".
 
 ## Hotă de bucătărie (evacuare aer)
 

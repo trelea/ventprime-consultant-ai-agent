@@ -60,6 +60,21 @@ const RE = {
     /(?:mergem mai departe|continuam|continuăm|dori[țt]i|doriti|vrei|vreti|vreți|program|consulta|instal|next step|shall we|would you like|хотите|давайте|перейд|оформ)/i,
 };
 
+// Explicit "act now" requests (be contacted / booked / consultation /
+// installation request). Topic words alone ("instalare", "ofertă",
+// "specialist") are NOT explicit: a customer asking an informational
+// question must get an answer first, not the data-collection form.
+const EXPLICIT_BOOKING_RE =
+  /(?:contactati-?ma|contacta[țt]i-m[ăa]|contacteaz[ăa]-?m[ăa]|vreau\s+s[ăa]\s+fiu\s+contactat|lua[țt]i\s+leg[ăa]tura|sunati-?ma|suna[țt]i-m[ăa]|sun[ăa]-m[ăa]|programeaz[ăa]-?m[ăa]|programa[țt]i-m[ăa]|programare|vreau\s+(o\s+)?consult|doresc\s+(o\s+)?consult|cerere\s+de\s+instalare|solicit\s+(o\s+)?instal|comand[ăa]\s+(o\s+)?instal|call\s+me|callback|book\s+(a\s+)?(call|consultation|appointment)|schedule\s+(a\s+)?(call|installation|appointment)|installation\s+request|перезвоните|позвоните\s+мне|запишите\s+меня|заявк[ауи]\s+на\s+установку|хочу\s+консультацию|оформите\s+заявку)/i;
+
+// Price/info requests, with or without a question mark.
+const INFO_PRICE_RE =
+  /(?:cat\s+cost[ăa]|cât\s+cost[ăa]|care\s+este\s+(?:pretul|prețul|tariful|oferta|ofer|tare)|spun.{0,30}?(?:pret|preț|cost)|vreau\s+(?:detalii|informatii|informații|pretul|prețul)|ma\s+intereseaza\s+(?:pretul|prețul|detalii)|how\s+much|what\s+(?:is\s+)?the\s+(?:price|cost|offer)|tell\s+me\s+the\s+(?:price|cost)|сколько\s+стоит|какая\s+цена|скажите\s+цену|хочу\s+узнать\s+(?:цену|подробности)|уточните\s+цену)/i;
+
+// Interrogative openers (only applied when the message contains "?").
+const SEEK_INFO_QUESTION_RE =
+  /(?:\b(cat|cât|cate|câte|care|ce|cum|puteti|puteți|putem|se\s+poate|este\s+posibil|oferiti|oferiți|faceti|faceți|aveti|aveți)\b|сколько|какая|какое|какой|как|можно\s+ли|можете\s+ли|делаете\s+ли|устанавливаете\s+ли|how\s+much|how\s+do|what\s+(?:is|are|does)|which|can\s+you|could\s+you|do\s+you)/i;
+
 function has(re: RegExp, text: string): boolean {
   return re.test(text);
 }
@@ -131,7 +146,23 @@ export function detectLeadIntent(input: {
     }
   }
 
-  const isLead =
+  // Informational-question guard: a price/possibility/details question must
+  // be answered first (the LLM reply is replaced by the capture form when
+  // capture starts, so starting here would swallow the answer). Explicit
+  // booking/contact requests and confirmations of a previous offer are
+  // never suppressed.
+  const explicitBookingNow =
+    has(RE.contactRequest, user) || EXPLICIT_BOOKING_RE.test(user);
+  const seeksInformation =
+    (/\?/.test(user) && SEEK_INFO_QUESTION_RE.test(user)) ||
+    INFO_PRICE_RE.test(user);
+  const infoQuestionOnly =
+    !affirmativeToOffer &&
+    !explicitBookingNow &&
+    !explicitContactRequest &&
+    seeksInformation;
+
+  const isLeadRaw =
     affirmativeToOffer ||
     has(RE.contactRequest, user) ||
     has(RE.consultation, user) ||
@@ -141,6 +172,9 @@ export function detectLeadIntent(input: {
         has(RE.rooms, user) ||
         has(RE.address, user))) ||
     explicitContactRequest;
+  const isLead = !infoQuestionOnly && isLeadRaw;
+  if (infoQuestionOnly && isLeadRaw)
+    reasons.push("informational_question_no_capture");
 
   if (!isLead)
     return {

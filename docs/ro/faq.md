@@ -23,3 +23,9 @@ A: Da! Putem calcula costul exact prin telefon, dacă știm materialul și grosi
 
 **Q: Cum obțin reducere la tratamentul împotriva mucegaiului?**
 A: Instalați 2 supape de ventilație în aceeași cameră și beneficiați de reducere de 50% la tratamentul profesional cu ozon al încăperii!
+
+**Q: Pot instala supapele voastre în găurile deja existente în pereți?**
+A: Da, dacă gaura este compatibilă; specialistul verifică compatibilitatea la fața locului. Prețul este 800 MDL per punct, dacă nu sunt necesare lucrări suplimentare de găurire. Vă întrebăm câte găuri aveți deja, de câte supape aveți nevoie și în câte camere doriți instalația.
+
+**Q: Faceți și ventilație pentru încăperea cu centrală termică pe gaz?**
+A: Da, de regulă este un singur punct de ventilație. Prețul este 800 MDL pentru o supapă standard de 110 mm într-o gaură existentă compatibilă și 1.500 MDL pentru găurirea peretelui plus supapa standard. Amplasarea, dimensiunea și tipul ventilației se stabilesc la fața locului, conform cerințelor de siguranță; nu garantăm că o supapă standard este suficientă pentru cerințele instalației de gaz, acest lucru fiind verificat de un specialist autorizat.

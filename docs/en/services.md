@@ -38,6 +38,8 @@ We supply and install natural ventilation systems on a turnkey basis for apartme
 - For walls thicker than 50 cm, the price can increase by a couple of hundred Moldovan lei; a specialist confirms the adjustment.
 - If thickness is unknown, we give the base estimate and confirm details during assessment.
 - Final price is confirmed based on wall material and thickness.
+- Fitting a standard valve into an existing compatible hole (no additional drilling needed): **800 MDL / point**. Compatibility is checked by a specialist on site.
+- We also make ventilation openings for rooms with gas boilers (usually a single point). The position, size and type of ventilation, and compliance with gas-installation safety requirements, are determined/verified on site by an authorized specialist; we do not guarantee that a standard valve is sufficient for those requirements. Details and specific questions: see the "Special cases" document.
 
 ## Kitchen range hood (exhaust)
 

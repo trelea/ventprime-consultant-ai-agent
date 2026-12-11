@@ -12,7 +12,7 @@ docs/
 └── en/   (English)
 ```
 
-Each language folder contains the same 8 files:
+Each language folder contains the same 9 files:
 
 | File | Content |
 |---|---|
@@ -23,6 +23,7 @@ Each language folder contains the same 8 files:
 | `reviews.md` | Client testimonials and common themes |
 | `contacts.md` | Contact details, form fields, consultation, pricing, quote without visit |
 | `faq.md` | Frequently asked questions (8 Q&A) |
+| `edge-cases.md` | Special cases: valves fitted into existing compatible holes (800 MDL/point) and ventilation openings for rooms with gas boilers (800 MDL existing hole / 1,500 MDL new drilling; size/position/type and gas-safety compliance confirmed on site by an authorized specialist, never guaranteed by the bot) + the intake questions for each case |
 | `ventilation-moldova.md` | Ventilation knowledge base for Moldova: VentPrime blog content (natural ventilation vs. recuperator, condensation, fresh air with closed windows, ozone treatment) + Moldovan norms (NCM G.04.00:2026), practical airing tips, market context |
 
 ## Company at a glance
