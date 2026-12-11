@@ -1014,8 +1014,22 @@ export async function processMessengerBuffer(
         } catch {}
       }
       if (!isValidReply(safeReply, language)) {
+        // Silent replacement made this undebuggable (2026-12-11 incident:
+        // empty qwen reply after reasoning burned the token budget).
+        console.warn(
+          "[Messenger] reply rejected by isValidReply, using fallback",
+          {
+            psid: maskPsid(psid),
+            language,
+            replyLen: safeReply.length,
+            replyPreview: safeReply.slice(0, 200),
+          },
+        );
         const fbLang = language === "ru" ? "ru" : "ro";
         safeReply = fallbackMessage(fbLang);
+        // Never attach catalog media after the generic fallback text.
+        approvedMedia = [];
+        mediaDecisionCaption = "";
       }
 
       // Style decision (emoji + split) using the final reply. Fail-closed.

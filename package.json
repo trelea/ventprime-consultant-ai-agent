@@ -16,6 +16,7 @@
     "check:lead-summary": "tsx scripts/check-lead-summary.ts",
     "check:incoming-media": "tsx scripts/check-incoming-media.ts",
     "check:telegram-media": "tsx scripts/check-telegram-media.ts",
+    "check:chat-retry": "tsx scripts/check-chat-retry.ts",
     "prompt:snapshot": "tsx scripts/prompt-snapshot.ts",
     "media:seed": "tsx scripts/seed-media.ts",
     "migrate:create": "tsx scripts/migrate-create.ts",

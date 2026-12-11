@@ -227,6 +227,11 @@ export async function generateLeadAwareReply(params: {
     } catch {}
   }
   if (!isValidReply(safeReply, language)) {
+    console.warn("[LeadReply] reply rejected by isValidReply, using fallback", {
+      language,
+      replyLen: safeReply.length,
+      replyPreview: safeReply.slice(0, 200),
+    });
     safeReply = fallbackMessage(language === "ru" ? "ru" : "ro");
   }
   return normalizeContactLinks(safeReply);

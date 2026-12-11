@@ -164,32 +164,49 @@ export function fallbackMessage(lang: string): string {
   return "Nu am înțeles exact întrebarea. Te rog reformulează și te ajut cu plăcere.";
 }
 
+// Short acknowledgements the prompt explicitly allows as whole replies
+// (1-4 words, customer's language). Compared diacritic-insensitively.
+const MICRO_REPLY_RE =
+  /^(clar|perfect|notat|bine|ok|da|nu|am inteles|inteles|понял|хорошо)$/i;
+
+// Romanian content/function markers, matched on diacritic-stripped text.
+// Deliberately excludes words that are also common English ("contact",
+// "are", "in", "la") so an English sentence cannot pass on them alone.
+// Global flag: used for RO-vs-EN marker scoring below.
+const RO_MARKER_RE =
+  /\b(sunt|este|aveti|avem|faceti|puteti|poti|vreau|vrem|multumesc|buna|salut|rog|mai|multe|detalii|despre|pentru|care|cum|ce|nu|va|vom|sun|aerisire|ventilatie|natural|supapa|supape|clapeta|clapene|gaura|guri|perete|mucegai|condens|umiditate|fotografii|fotografia|poze|pozele|vazut|vad|instalate|instalata|instalare|montaj|camere|camera|probleme|problema|ferestre|servicii|preturi|recomand|putem|discutam|inteles|perfect|clar|notat|bine|maine|dimineata|echipa)\b|telefon\w*|specialist\w*|coleg\w*|suna\w*|apel\w*|reveni\w*/gi;
+
+const EN_MARKER_RE =
+  /\b(the|and|is|are|you|we|can|could|would|please|your|our|thanks|what|how|this|that|with|from|for|about|will)\b/gi;
+
+function stripDiacritics(text: string): string {
+  return text.normalize("NFD").replace(/[\u0300-\u036f]/g, "");
+}
+
 export function isValidReply(reply: string, detectedLang: string): boolean {
   const r = (reply || "").trim();
+  if (!r) return false;
+  const normalized = stripDiacritics(r);
+  if (MICRO_REPLY_RE.test(normalized)) return true;
   if (r.length < 5) return false;
   // Russian expected but no Cyrillic -> likely English/hallucination
   if (detectedLang === "ru" && !/[а-яА-ЯёЁ]/.test(r)) return false;
-  // Romanian expected but looks English-only
-  if (detectedLang === "ro") {
-    const hasRoMarkers =
-      /[ăâîșțĂÂÎȘȚ]/.test(r) ||
-      /\b(sunt|pot|ajuta|servicii|pret|preț|contact|ventilatie|ventilație|rezolva|problema|probleme|ferestre|casa|apartament|aer|mucegai|condens|umiditate|supapa|instalare|montaj|proiectare)\b/i.test(
-        r,
-      );
-    const looksEnglish =
-      /\b(the|and|is|are|you|we|can|help|please)\b/i.test(r) &&
-      !/[ăâîșțĂÂÎȘȚ]/.test(r) &&
-      !/\b(sunt|pot|ajuta|servicii|rezolva|problema|ferestre|casa|aer|mucegai)\b/i.test(
-        r,
-      );
-    if (!hasRoMarkers && looksEnglish) return false;
-  }
-  // For non-English input, reject English-only replies
   if (detectedLang !== "en") {
-    const englishOnly =
-      /^[A-Za-z0-9\s.,!?'"()\-:;/@]+$/.test(r) && /[A-Za-z]{4,}/.test(r);
-    const hasRoOrRu = /[ăâîșțĂÂÎȘȚа-яА-ЯёЁ]/.test(r);
-    if (englishOnly && !hasRoOrRu) return false;
+    const hasRoRuChars = /[ăâîșțĂÂÎȘȚа-яА-ЯёЁ]/.test(r);
+    // ASCII-only text (no diacritics/Cyrillic) is ambiguous: correct
+    // Romanian without diacritics (very common in Moldova) looks exactly
+    // like English to a charset check — the previous version rejected ALL
+    // of it. Score Romanian vs English markers instead: ASCII text passes
+    // only when Romanian markers strictly outnumber English ones. Replies
+    // carrying real diacritics/Cyrillic skip this entirely.
+    const asciiOnly =
+      /^[A-Za-z0-9\s.,!?'"()\-:;/@]+$/.test(normalized) &&
+      /[A-Za-z]{4,}/.test(normalized);
+    if (asciiOnly && !hasRoRuChars) {
+      const roScore = (normalized.match(RO_MARKER_RE) || []).length;
+      const enScore = (normalized.match(EN_MARKER_RE) || []).length;
+      return roScore > enScore;
+    }
   }
   return true;
 }
