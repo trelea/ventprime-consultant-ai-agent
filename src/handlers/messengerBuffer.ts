@@ -92,6 +92,7 @@ import {
   updateLeadSubmission,
 } from "../lib/leadSubmission.js";
 import { handleLeadCaptureTurn } from "./messengerLeadCapture.js";
+import { linkMediaToMessage } from "../lib/incomingMedia.js";
 export async function processMessengerBuffer(psid: string): Promise<void> {
   const buf = msgBuffers.get(psid);
   if (!buf) {
@@ -134,6 +135,19 @@ export async function processMessengerBuffer(psid: string): Promise<void> {
 
     const sessionId = messengerSessionKey(psid);
 
+    // Link this turn's incoming-media rows (voice transcripts etc.) to the
+    // chat_messages row written for the user turn — whichever branch below
+    // appends it. The link is best-effort: the transcript text itself is
+    // already persisted as the message content.
+    let mediaLinked = false;
+    const linkPendingMedia = async (messageId: number | null): Promise<void> => {
+      if (mediaLinked || !messageId || !buf.mediaLinks?.length) return;
+      mediaLinked = true;
+      for (const link of buf.mediaLinks) {
+        await linkMediaToMessage(link.mediaId, messageId).catch(() => {});
+      }
+    };
+
     // In-chat lead capture: one-shot data collection. The customer may send
     // ALL requested data in one message or across several; the debounce above
     // merges bursts so we extract + validate everything in a single pass.
@@ -167,7 +181,7 @@ export async function processMessengerBuffer(psid: string): Promise<void> {
             createdAt: latestLead?.created_at ?? null,
           }),
       );
-      await appendMessage(sessionId, "user", cleaned, null).catch(() => {});
+      const _uid = await appendMessage(sessionId, "user", cleaned, buf.transcriptionModel).catch(() => null); await linkPendingMedia(_uid);
       await appendMessage(
         sessionId,
         "assistant",
@@ -200,7 +214,7 @@ export async function processMessengerBuffer(psid: string): Promise<void> {
             language,
           }),
       );
-      await appendMessage(sessionId, "user", cleaned, null).catch(() => {});
+      const _uid = await appendMessage(sessionId, "user", cleaned, buf.transcriptionModel).catch(() => null); await linkPendingMedia(_uid);
       await appendMessage(
         sessionId,
         "assistant",
@@ -295,7 +309,7 @@ export async function processMessengerBuffer(psid: string): Promise<void> {
               : langNorm === "en"
                 ? "Done, I've updated your request details. Our specialist will contact you by phone."
                 : "Gata, am actualizat datele solicitării. Specialistul vă va contacta telefonic.";
-          await appendMessage(sessionId, "user", cleaned, null).catch(() => {});
+          const _uid = await appendMessage(sessionId, "user", cleaned, buf.transcriptionModel).catch(() => null); await linkPendingMedia(_uid);
           await appendMessage(
             sessionId,
             "assistant",
@@ -415,7 +429,7 @@ export async function processMessengerBuffer(psid: string): Promise<void> {
         // invalid / not_schedule: fall through silently (optional field).
 
         if (replySched) {
-          await appendMessage(sessionId, "user", cleaned, null).catch(() => {});
+          const _uid = await appendMessage(sessionId, "user", cleaned, buf.transcriptionModel).catch(() => null); await linkPendingMedia(_uid);
           await appendMessage(
             sessionId,
             "assistant",
@@ -462,7 +476,11 @@ export async function processMessengerBuffer(psid: string): Promise<void> {
         sessionId,
         activeCapture,
         cleaned,
-        { leadSubmitted },
+        {
+          leadSubmitted,
+          mediaIds: buf.mediaLinks.map((l) => l.mediaId),
+          transcriptionModel: buf.transcriptionModel,
+        },
       );
       if (handled) return;
       // Fall through to normal conversational answer (question asked during capture).
@@ -965,7 +983,13 @@ export async function processMessengerBuffer(psid: string): Promise<void> {
       return;
     }
 
-    await appendMessage(sessionId, "user", combined, null);
+    const _mainUid = await appendMessage(
+      sessionId,
+      "user",
+      combined,
+      buf.transcriptionModel,
+    );
+    await linkPendingMedia(_mainUid);
 
     const normalizedReply = normalizeContactLinks(safeReply);
     // Log the assistant response prepared (may be replaced by capture prompt).

@@ -51,6 +51,11 @@ jobs:
           LOCAL_TEST_PSID: ${{ secrets.LOCAL_TEST_PSID }}
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          R2_ACCOUNT_ID: ${{ secrets.R2_ACCOUNT_ID }}
+          R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+          R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+          R2_BUCKET: ${{ secrets.R2_BUCKET }}
+          R2_ENDPOINT: ${{ secrets.R2_ENDPOINT }}
         run: |
           jq -n \
             --arg META_APP_SECRET "$META_APP_SECRET" \
@@ -68,6 +73,11 @@ jobs:
             --arg LOCAL_TEST_PSID "$LOCAL_TEST_PSID" \
             --arg TELEGRAM_BOT_TOKEN "$TELEGRAM_BOT_TOKEN" \
             --arg TELEGRAM_CHAT_ID "$TELEGRAM_CHAT_ID" \
+            --arg R2_ACCOUNT_ID "$R2_ACCOUNT_ID" \
+            --arg R2_ACCESS_KEY_ID "$R2_ACCESS_KEY_ID" \
+            --arg R2_SECRET_ACCESS_KEY "$R2_SECRET_ACCESS_KEY" \
+            --arg R2_BUCKET "$R2_BUCKET" \
+            --arg R2_ENDPOINT "$R2_ENDPOINT" \
             '{
               META_APP_SECRET: $META_APP_SECRET,
               META_WEBHOOK_VERIFY_TOKEN: $META_WEBHOOK_VERIFY_TOKEN,
@@ -83,7 +93,12 @@ jobs:
               LOCAL_WEBHOOK_URL: $LOCAL_WEBHOOK_URL,
               LOCAL_TEST_PSID: $LOCAL_TEST_PSID,
               TELEGRAM_BOT_TOKEN: $TELEGRAM_BOT_TOKEN,
-              TELEGRAM_CHAT_ID: $TELEGRAM_CHAT_ID
+              TELEGRAM_CHAT_ID: $TELEGRAM_CHAT_ID,
+              R2_ACCOUNT_ID: $R2_ACCOUNT_ID,
+              R2_ACCESS_KEY_ID: $R2_ACCESS_KEY_ID,
+              R2_SECRET_ACCESS_KEY: $R2_SECRET_ACCESS_KEY,
+              R2_BUCKET: $R2_BUCKET,
+              R2_ENDPOINT: $R2_ENDPOINT
             }' > secrets.json
           npx wrangler secret bulk secrets.json
 

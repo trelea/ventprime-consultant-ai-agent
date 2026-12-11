@@ -16,10 +16,16 @@ import {
 } from "../lib/lead.js";
 import {
   appendMessage,
+  getOrCreateSession,
   getSessionCustomerName,
   loadThread,
   messengerSessionKey,
 } from "../lib/sessions.js";
+import {
+  parseAttachments,
+  processAudioMedia,
+  recordIncomingMedia,
+} from "../lib/incomingMedia.js";
 import {
   msgBuffers,
   processedMids,
@@ -251,24 +257,104 @@ export async function handleMessengerEvent(ev: MessengerEvent): Promise<void> {
       }
     }
 
-    const text = ev.message?.text?.trim();
+    // Attachments: voice notes are downloaded, archived to the private
+    // bucket, and transcribed; the transcript then flows through the exact
+    // same text path below (debounce buffer, lead capture, thread history).
+    // Image/video/file rows are recorded now and processed in a later phase.
+    const attachments = parseAttachments(ev);
+    let mediaIdsForText: number[] = [];
+    let audioTranscriptionModel: string | null = null;
+    let hasAudioTranscript = false;
+    let effectiveText = ev.message?.text?.trim() ?? "";
+    if (attachments.length > 0) {
+      const numericSessionId = await getOrCreateSession(
+        messengerSessionKey(psid),
+      ).catch(() => null);
+      if (numericSessionId) {
+        const transcripts: string[] = [];
+        let audioSeen = 0;
+        let audioFailed = 0;
+        for (const att of attachments) {
+          try {
+            if (att.mediaType === "audio") {
+              audioSeen++;
+              const rec = await recordIncomingMedia({
+                sessionId: numericSessionId,
+                mid: mid ?? null,
+                mediaType: "audio",
+                url: att.url,
+              });
+              const processed = await processAudioMedia({
+                mediaId: rec.id,
+                url: att.url,
+                existingTranscript: rec.transcript,
+                existingContentHash: rec.contentHash,
+                existingTranscriptionModel: rec.transcriptionModel,
+              });
+              transcripts.push(processed.transcript);
+              if (!audioTranscriptionModel) {
+                audioTranscriptionModel = processed.model;
+              }
+              mediaIdsForText.push(rec.id);
+            } else {
+              const rec = await recordIncomingMedia({
+                sessionId: numericSessionId,
+                mid: mid ?? null,
+                mediaType: att.mediaType,
+                url: att.url,
+                status: "stored",
+              });
+              mediaIdsForText.push(rec.id);
+            }
+          } catch (e) {
+            console.error("[IncomingMedia] attachment handling failed", {
+              ...errInfo(e),
+              mediaType: att.mediaType,
+            });
+            if (att.mediaType === "audio") audioFailed++;
+          }
+        }
+        if (transcripts.length > 0) {
+          hasAudioTranscript = true;
+          effectiveText = [effectiveText, ...transcripts]
+            .filter(Boolean)
+            .join(" ")
+            .trim();
+        } else if (audioSeen > 0 && audioFailed === audioSeen && !effectiveText) {
+          await sendTextMessage(
+            psid,
+            "Nu am putut transcrie mesajul vocal. Te rog trimite întrebarea ca text sau încearcă din nou cu un mesaj vocal mai clar.",
+          ).catch(() => {});
+          return;
+        } else if (!effectiveText && audioSeen === 0) {
+          await sendTextMessage(
+            psid,
+            "Am primit fișierul. Momentan pot procesa mesaje text și vocale — te rog descrie pe scurt ce vrei să știu sau trimite un mesaj vocal.",
+          ).catch(() => {});
+          return;
+        }
+      }
+    }
+
+    const text = effectiveText;
     if (!text) {
       console.log("[Messenger] non-text message received", meta);
       await sendTextMessage(
         psid,
-        "I can only help with text messages for now. Please send your question as text.",
+        "I can only help with text or voice messages for now. Please send your question as text or as a voice message.",
       );
       return;
     }
     const cleaned = text.replace(/[\u0000-\u001F\u007F]/g, "").trim();
-    if (!cleaned || cleaned.length > 2000) {
+    const maxTextLen = hasAudioTranscript ? 4000 : 2000;
+    if (!cleaned || cleaned.length > maxTextLen) {
       console.warn("[Messenger] invalid text length", {
         ...meta,
         cleanedLen: cleaned.length,
       });
       await sendTextMessage(
         psid,
-        "Please send a message between 1 and 2000 characters.",
+        `Please send a message between 1 and ${maxTextLen} characters.`,
       );
       return;
     }
@@ -329,6 +415,15 @@ export async function handleMessengerEvent(ev: MessengerEvent): Promise<void> {
     }
     const b = buf as MsgBuffer;
     b.texts.push(bufferText);
+    if (mediaIdsForText.length > 0) {
+      const textIndex = b.texts.length - 1;
+      for (const mediaId of mediaIdsForText) {
+        b.mediaLinks.push({ textIndex, mediaId });
+      }
+    }
+    if (audioTranscriptionModel) {
+      b.transcriptionModel = audioTranscriptionModel;
+    }
     if (b.timer) clearTimeout(b.timer);
     const delay = 5000 + Math.floor(Math.random() * 5000); // uniform 5-10s
     console.log("[Messenger] buffered message", {

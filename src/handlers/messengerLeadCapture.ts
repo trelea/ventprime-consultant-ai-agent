@@ -34,6 +34,7 @@ import {
   clearLeadCapture,
 } from "../state/messengerState.js";
 import { markLeadSubmitted } from "../lib/leadSubmission.js";
+import { linkMediaToMessage } from "../lib/incomingMedia.js";
 import { processTelegramPhaseQueue } from "../lib/telegramPhase.js";
 
 /**
@@ -52,6 +53,10 @@ export async function handleLeadCaptureTurn(
     leadSubmitted?: boolean;
     /** Intent picked via a UI control (quick-reply button) mid-capture. */
     explicitIntent?: "consultation" | "installation_request";
+    /** chat_message_media ids from this turn's voice/image attachments. */
+    mediaIds?: number[];
+    /** STT model for this turn's voice transcript (mirrored to model_used). */
+    transcriptionModel?: string | null;
   },
 ): Promise<boolean> {
   // markSeen/typing already sent by processMessengerBuffer.
@@ -74,6 +79,20 @@ export async function handleLeadCaptureTurn(
   );
   state.updatedAt = Date.now();
   leadCaptures.set(sessionId, state);
+
+  const appendUser = async (t: string): Promise<void> => {
+    const id = await appendMessage(
+      sessionId,
+      "user",
+      t,
+      opts?.transcriptionModel ?? null,
+    ).catch(() => null);
+    if (id && opts?.mediaIds?.length) {
+      for (const mediaId of opts.mediaIds) {
+        await linkMediaToMessage(mediaId, id).catch(() => {});
+      }
+    }
+  };
 
   const progressed =
     result.done ||
@@ -126,7 +145,7 @@ export async function handleLeadCaptureTurn(
               : "consultation",
           );
     const deterministicQuickReplies = promptForStep(state).quickReplies;
-    await appendMessage(sessionId, "user", text, null).catch(() => {});
+    await appendUser(text);
     await appendMessage(
       sessionId,
       "assistant",
@@ -187,7 +206,7 @@ export async function handleLeadCaptureTurn(
     const customerName = await getSessionCustomerName(sessionId).catch(
       () => null,
     );
-    await appendMessage(sessionId, "user", text, null).catch(() => {});
+    await appendUser(text);
     const captured: string[] = [];
     if (state.data.full_name) captured.push(`name=${state.data.full_name}`);
     if (state.data.phone) captured.push(`phone=${state.data.phone}`);
@@ -321,7 +340,7 @@ export async function handleLeadCaptureTurn(
   }
 
   // Save user message to history (capture-progress turns) so memory is preserved.
-  await appendMessage(sessionId, "user", text, null).catch(() => {});
+  await appendUser(text);
 
   if (result.done && result.submission) {
     const ctx = leadContexts.get(sessionId);

@@ -1,6 +1,7 @@
 import { db } from "../db.js";
 import type { ChatMessage } from "../lib/chat.js";
 import { invalidateSubmittedLeadCache } from "./leadSubmission.js";
+import { deleteIncomingObject } from "./storage.js";
 
 /**
  * Canonical session key for a Messenger user. Used by BOTH the comment flow
@@ -102,6 +103,17 @@ export async function deleteSession(sessionKey: string): Promise<void> {
     .executeTakeFirst();
   if (!session) return;
 
+  // Collect content hashes first; objects are removed after the rows,
+  // and only if no surviving row (identical audio, another session)
+  // still references the same hash.
+  const mediaHashes = await db
+    .selectFrom("chat_message_media")
+    .select("content_hash")
+    .where("session_id", "=", session.id)
+    .where("content_hash", "is not", null)
+    .execute()
+    .catch(() => [] as Array<{ content_hash: string | null }>);;
+
   await db.transaction().execute(async (trx) => {
     await trx
       .deleteFrom("lead_submissions")
@@ -109,6 +121,10 @@ export async function deleteSession(sessionKey: string): Promise<void> {
       .execute();
     await trx
       .deleteFrom("lead_submissions")
+      .where("session_id", "=", session.id)
+      .execute();
+    await trx
+      .deleteFrom("chat_message_media")
       .where("session_id", "=", session.id)
       .execute();
     await trx
@@ -125,6 +141,20 @@ export async function deleteSession(sessionKey: string): Promise<void> {
       .execute();
   });
 
+  const distinctHashes = [
+    ...new Set(mediaHashes.map((r) => r.content_hash).filter(Boolean)),
+  ] as string[];
+  for (const hash of distinctHashes) {
+    const survivor = await db
+      .selectFrom("chat_message_media")
+      .select("id")
+      .where("content_hash", "=", hash)
+      .limit(1)
+      .executeTakeFirst()
+      .catch(() => null);
+    if (!survivor) await deleteIncomingObject(`incoming-media/${hash}`);
+  }
+
   invalidateSubmittedLeadCache(sessionKey);
 }
 
@@ -133,9 +163,9 @@ export async function appendMessage(
   role: ChatMessage["role"],
   content: string,
   modelUsed: string | null = null,
-): Promise<void> {
+): Promise<number> {
   const sessionId = await getOrCreateSession(sessionKey);
-  await db
+  const inserted = await db
     .insertInto("chat_messages")
     .values({
       session_id: sessionId,
@@ -144,10 +174,12 @@ export async function appendMessage(
       model_used: modelUsed,
       created_at: new Date().toISOString(),
     })
-    .execute();
+    .returning("id")
+    .executeTakeFirstOrThrow();
   await db
     .updateTable("chat_sessions")
     .set({ updated_at: new Date().toISOString() })
     .where("id", "=", sessionId)
     .execute();
+  return inserted.id;
 }

@@ -11,15 +11,25 @@ export default {
   },
   async scheduled(event: any, env: Record<string, string>, ctx: any) {
     (globalThis as any).process = { env, cwd: () => "." };
-    const [{ resetDb }, { processTelegramPhaseQueue }] = await Promise.all([
+    const [
+      { resetDb },
+      { processTelegramPhaseQueue },
+      { purgeExpiredIncomingMedia },
+    ] = await Promise.all([
       import("./db.js"),
       import("./lib/telegramPhase.js"),
+      import("./lib/incomingMedia.js"),
     ]);
     resetDb();
     ctx.waitUntil(
-      processTelegramPhaseQueue(10).catch((e) =>
-        console.error("[TelegramPhase] scheduled run failed", e),
-      ),
+      (async () => {
+        await processTelegramPhaseQueue(10).catch((e) =>
+          console.error("[TelegramPhase] scheduled run failed", e),
+        );
+        await purgeExpiredIncomingMedia(100).catch((e) =>
+          console.error("[IncomingMedia] retention purge failed", e),
+        );
+      })(),
     );
   },
 };

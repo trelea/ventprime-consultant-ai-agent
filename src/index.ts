@@ -6,6 +6,7 @@ import { sql } from "kysely";
 import { rateLimit } from "./state/messengerState.js";
 import { registerLeadFormRoutes } from "./routes/leadForm.js";
 import { registerMetaRoutes } from "./routes/metaWebhook.js";
+import { registerIncomingMediaRoutes } from "./routes/incomingMedia.js";
 
 const app = new Hono();
 
@@ -27,6 +28,7 @@ app.post("/index", async (c) => {
 
 registerLeadFormRoutes(app);
 registerMetaRoutes(app);
+registerIncomingMediaRoutes(app);
 
 // Enable foreign keys (best effort) for cascade deletes
 sql`PRAGMA foreign_keys = ON`.execute(db).catch(() => {});

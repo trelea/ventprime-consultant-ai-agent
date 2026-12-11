@@ -20,6 +20,11 @@ export function verifySignature(
   return crypto.timingSafeEqual(a, b);
 }
 
+export interface MessengerAttachment {
+  type?: string;
+  payload?: { url?: string };
+}
+
 export interface MessengerEvent {
   sender?: { id: string };
   recipient?: { id: string };
@@ -27,7 +32,7 @@ export interface MessengerEvent {
   message?: {
     mid: string;
     text?: string;
-    attachments?: unknown[];
+    attachments?: MessengerAttachment[];
     quick_reply?: { payload: string };
     is_echo?: boolean;
     sticker_id?: number;

@@ -2,6 +2,13 @@ import type { LeadCaptureState } from "../lib/lead.js";
 
 export interface MsgBuffer {
   texts: string[];
+  // chat_message_media ids produced by texts[textIndex] (voice transcripts
+  // and stored attachments); linked to the appended chat_messages row when
+  // the buffered turn is persisted.
+  mediaLinks: Array<{ textIndex: number; mediaId: number }>;
+  // STT model that produced this turn's voice transcript, mirrored into
+  // chat_messages.model_used when the user turn is appended (null for text).
+  transcriptionModel: string | null;
   timer: ReturnType<typeof setTimeout> | null;
   done: Promise<void>;
   resolveDone: () => void;
@@ -12,7 +19,14 @@ export function createMsgBuffer(): MsgBuffer {
   const done = new Promise<void>((resolve) => {
     resolveDone = resolve;
   });
-  return { texts: [], timer: null, done, resolveDone };
+  return {
+    texts: [],
+    mediaLinks: [],
+    transcriptionModel: null,
+    timer: null,
+    done,
+    resolveDone,
+  };
 }
 
 export const rateBuckets = new Map<string, { count: number; reset: number }>();

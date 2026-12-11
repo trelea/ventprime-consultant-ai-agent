@@ -33,6 +33,27 @@ export interface Database {
     model_used: string | null;
     created_at: Generated<string>;
   };
+  // Incoming user media (voice notes first). content_hash is the SHA-256
+  // of the file bytes; the R2 object is named incoming-media/<hash>.
+  chat_message_media: {
+    id: Generated<number>;
+    session_id: number;
+    chat_message_id: number | null;
+    external_mid: string | null;
+    media_type: string;
+    source_url: string;
+    content_hash: string | null;
+    mime_type: string | null;
+    size_bytes: number | null;
+    duration_seconds: number | null;
+    language: string | null;
+    transcription_model: string | null;
+    transcript: string | null;
+    status: Generated<string>;
+    error: string | null;
+    created_at: Generated<string>;
+    updated_at: Generated<string>;
+  };
   media_groups: {
     id: Generated<number>;
     slug: string;
