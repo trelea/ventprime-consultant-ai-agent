@@ -3,6 +3,7 @@ import type {
   DecisionsRequest,
   DecisionsResponse,
 } from "./types.js";
+import { openRouterAttributionHeaders } from "../openrouter.js";
 
 function getDecisionsUrl(): string {
   return (
@@ -57,9 +58,10 @@ async function requestOnce(
     const headers: Record<string, string> = {
       Authorization: `Bearer ${apiKey}`,
       "Content-Type": "application/json",
+      ...openRouterAttributionHeaders(),
     };
     if (opts.referer) headers["HTTP-Referer"] = opts.referer;
-    if (opts.title) headers["X-Title"] = opts.title;
+    if (opts.title) headers["X-OpenRouter-Title"] = opts.title;
 
     const body: DecisionsRequest = {
       ...req,

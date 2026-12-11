@@ -1,5 +1,7 @@
 import { createHash } from "node:crypto";
 
+import { openRouterAttributionHeaders } from "./openrouter.js";
+
 const OPENROUTER_URL = "https://openrouter.ai/api/v1/embeddings";
 const MODEL = "openai/text-embedding-3-small";
 
@@ -32,6 +34,7 @@ export async function embedText(text: string): Promise<EmbeddingResult> {
     headers: {
       Authorization: `Bearer ${apiKey}`,
       "Content-Type": "application/json",
+      ...openRouterAttributionHeaders(),
     },
     body: JSON.stringify({
       model: MODEL,
@@ -82,6 +85,7 @@ export async function embedTexts(texts: string[]): Promise<number[][]> {
       headers: {
         Authorization: `Bearer ${apiKey}`,
         "Content-Type": "application/json",
+        ...openRouterAttributionHeaders(),
       },
       body: JSON.stringify({
         model: MODEL,

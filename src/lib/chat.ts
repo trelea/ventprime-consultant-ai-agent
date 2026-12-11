@@ -1,3 +1,5 @@
+import { openRouterAttributionHeaders } from "./openrouter.js";
+
 const CHAT_URL = "https://openrouter.ai/api/v1/chat/completions";
 function getModel(): string {
   return process.env.CHAT_MODEL || "openai/gpt-4o-mini";
@@ -42,6 +44,7 @@ async function requestCompletion(
       headers: {
         Authorization: `Bearer ${apiKey}`,
         "Content-Type": "application/json",
+        ...openRouterAttributionHeaders(),
       },
       body: JSON.stringify({
         model: getModel(),

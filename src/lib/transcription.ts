@@ -1,4 +1,5 @@
 import { errInfo } from "./utils.js";
+import { openRouterAttributionHeaders } from "./openrouter.js";
 
 const STT_URL = "https://openrouter.ai/api/v1/audio/transcriptions";
 
@@ -146,7 +147,10 @@ async function requestTranscription(
   try {
     const res = await fetch(STT_URL, {
       method: "POST",
-      headers: { Authorization: `Bearer ${apiKey}` },
+      headers: {
+        Authorization: `Bearer ${apiKey}`,
+        ...openRouterAttributionHeaders(),
+      },
       body: form,
       signal: controller.signal,
     });

@@ -1,3 +1,5 @@
+import { openRouterAttributionHeaders } from "./openrouter.js";
+
 const RERANK_URL = "https://openrouter.ai/api/v1/rerank";
 const RERANK_MODEL = "cohere/rerank-v3.5";
 
@@ -21,6 +23,7 @@ export async function rerank(
     headers: {
       Authorization: `Bearer ${apiKey}`,
       "Content-Type": "application/json",
+      ...openRouterAttributionHeaders(),
     },
     body: JSON.stringify({
       model: RERANK_MODEL,
