@@ -343,7 +343,7 @@ export async function getMediaCandidates(opts: {
     .where("media_group_i18n.language", "=", lang)
     .execute();
 
-  const scored = rows
+  const ranked = rows
     .map((row) => {
       if (!row.embedding) return null;
       let vec: number[];
@@ -367,9 +367,33 @@ export async function getMediaCandidates(opts: {
     })
     .filter((x): x is NonNullable<typeof x> => !!x)
     .filter((x) => x.score >= 0.18 || x._boost > 0)
-    .sort((a, b) => b.score - a.score)
+    .sort((a, b) => b.score - a.score);
+
+  // Pairing: when the corner mold/humidity example is selected, also include
+  // the installed-result example (two valves on the same wall) so the LLM can
+  // send both together (problem + final result).
+  const selected = ranked
     .slice(0, maxGroups)
     .map(({ _semantic, _boost, ...rest }) => rest);
+  const hasCorner = selected.some((r) =>
+    r.slug.includes("corner_mold_humidity"),
+  );
+  if (hasCorner && selected.length < 5) {
+    const nurseryRow = rows.find((r) => r.slug.includes("nursery_dual_valve"));
+    if (
+      nurseryRow &&
+      !selected.some((r) => r.slug.includes("nursery_dual_valve"))
+    ) {
+      selected.push({
+        group_id: nurseryRow.group_id,
+        slug: nurseryRow.slug,
+        title: nurseryRow.title,
+        description: nurseryRow.description,
+        score: 0.18,
+      });
+    }
+  }
+  const scored = selected;
 
   const out: MediaCandidate[] = [];
   for (const row of scored) {

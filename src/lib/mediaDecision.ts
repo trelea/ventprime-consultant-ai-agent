@@ -96,8 +96,9 @@ function buildState(input: MediaDecisionInput) {
       "Use only candidate groups.",
       "Max 2 assets total. Prefer 1 when enough.",
       "Initial system presentation / what is the valve / how it looks / price+kit: prefer up to 2 photos total (one installed example like two valves on same wall, and one KIV valve/kit). No mold/problem photos in this case.",
+      "Mold/corner humidity problem topic: prefer the corner mold/condensation example TOGETHER with the installed result example (two valves on same wall) => 2 photos, to show problem and final result.",
       "Drilling/dust/damage/wall hole/process question: prefer clean drilling/process group.",
-      "Mold/condensation/humidity problem topic: prefer the most relevant mold/condensation example (1 photo) unless user asked for more.",
+      "Mold/condensation/humidity problem topic: prefer the most relevant mold/condensation example; for corner mold humidity also include the installed result example (two valves on same wall) => 2 photos. Unless user asked for more.",
       "Be proactive when a relevant candidate clearly matches and seeing it would help, even if user did not explicitly ask.",
       "Send when user asked to see photos/examples/how it looks, or confirmed after an offer (da/ok/arată/trimite/show etc.).",
       "If user asks again for the same thing/example/photo even if already_sent=true, SEND IT AGAIN.",
@@ -142,13 +143,13 @@ function buildQuestions(
     secondary_group: {
       type: "choice",
       instructions:
-        "Pick an optional second media group to send now (or none). Only choose a second group when it adds real value and total assets should be 2 (e.g. intro/price/kit: installed example + KIV valve/kit). Never pick the same as primary. Choose none when one asset is enough.",
+        "Pick an optional second media group to send now (or none). Only choose a second group when it adds real value and total assets should be 2 (e.g. intro/price/kit: installed example + KIV valve/kit; corner mold humidity: corner mold example + installed result example). Never pick the same as primary. Choose none when one asset is enough.",
       criteria,
     },
     asset_count: {
       type: "choice",
       instructions:
-        "How many media assets should be attached total right now? Prefer 1 when enough. Use 2 only for intro/price/kit initial presentation (installed example + KIV kit) or when user clearly asked for more and it is helpful. Use 0 when no media should be sent.",
+        "How many media assets should be attached total right now? Prefer 1 when enough. Use 2 only for intro/price/kit initial presentation (installed example + KIV kit), corner mold humidity (problem + installed result), or when user clearly asked for more and it is helpful. Use 0 when no media should be sent.",
       criteria: {
         "0": "Send no assets.",
         "1": "Send 1 asset.",
@@ -198,6 +199,7 @@ export async function decideMediaSend(
     const requestedCount = normalizeCount(countAnswer?.choice);
 
     const allowed = new Map(input.candidates.map((c) => [c.group_id, c]));
+    const slugById = new Map(input.candidates.map((c) => [c.group_id, c.slug]));
     const picked: number[] = [];
 
     const primaryId = primary ? parseGroupKey(primary.choice) : null;
@@ -206,6 +208,29 @@ export async function decideMediaSend(
     if (primaryId && allowed.has(primaryId)) picked.push(primaryId);
     if (secondaryId && secondaryId !== primaryId && allowed.has(secondaryId)) {
       picked.push(secondaryId);
+    }
+
+    // Pairing: when the corner mold/humidity example is chosen, also send the
+    // installed-result example (two valves on same wall) if available and not
+    // already sent. This makes the problem->result visual explicit.
+    const cornerPicked = picked.some((id) =>
+      slugById.get(id)?.includes("corner_mold_humidity"),
+    );
+    const nurseryCandidate = input.candidates.find((c) =>
+      c.slug.includes("nursery_dual_valve"),
+    );
+    if (cornerPicked && nurseryCandidate && !nurseryCandidate.already_sent) {
+      const nurseryId = nurseryCandidate.group_id;
+      if (!picked.includes(nurseryId)) {
+        if (picked.length < 2) {
+          picked.push(nurseryId);
+        } else {
+          const replaceIdx = picked.findIndex(
+            (id) => !slugById.get(id)?.includes("corner_mold_humidity"),
+          );
+          if (replaceIdx !== -1) picked[replaceIdx] = nurseryId;
+        }
+      }
     }
 
     // If model said send but gave no usable group, fail closed.
@@ -220,7 +245,10 @@ export async function decideMediaSend(
       };
     }
 
-    const maxAssets = Math.max(1, Math.min(2, requestedCount, 2));
+    const paired =
+      picked.some((id) => slugById.get(id)?.includes("corner_mold_humidity")) &&
+      picked.some((id) => slugById.get(id)?.includes("nursery_dual_valve"));
+    const maxAssets = paired ? 2 : Math.max(1, Math.min(2, requestedCount, 2));
     const groupIds = picked.slice(0, 2);
     const titles = groupIds
       .map((id) => allowed.get(id)?.title)

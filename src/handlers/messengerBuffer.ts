@@ -1,6 +1,13 @@
 import { db } from "../db.js";
 import { errInfo } from "../lib/utils.js";
 import { looksLikeQuestion } from "../lib/textHeuristics.js";
+import {
+  mentionsVentilationProblem,
+  getProblemWelcomeMessage,
+  getProblemWelcomePriceAppend,
+  isPriceQueryText,
+  INITIAL_PROBLEM_MEDIA_SLUGS,
+} from "../lib/problemWelcome.js";
 import { embedText } from "../lib/embeddings.js";
 import { chatComplete, type ChatMessage } from "../lib/chat.js";
 import { retrieveTopK } from "../retrieval.js";
@@ -547,6 +554,7 @@ export async function processMessengerBuffer(
     }
 
     const thread = await loadThread(sessionId, 14);
+
     // Photo-only turn: no customer words to detect from — fall back to the
     // last user thread text (also stripped of media blocks), else RO.
     const langSource =
@@ -557,6 +565,149 @@ export async function processMessengerBuffer(
         ),
       ).trim();
     let language = langSource ? await detectLanguageSmart(langSource) : "ro";
+
+    // Customer-requested exact welcome message on the first turn when the
+    // client mentions condensation/humidity/mold/lack of fresh air.
+    // Deterministic guard: bypasses the LLM so the wording stays verbatim.
+    // Language-specific text (ro/ru/en) selected from problemWelcome map.
+    // Send the welcome message on EVERY first interaction of a new session.
+    const isFirstTurn = thread.length === 0;
+    if (isFirstTurn) {
+      let welcomeText = getProblemWelcomeMessage(language);
+      if (isPriceQueryText(cleanedForLang || cleaned)) {
+        welcomeText = `${welcomeText}\n\n${getProblemWelcomePriceAppend(language)}`;
+      }
+
+      const _uid = await appendMessage(
+        sessionId,
+        "user",
+        cleaned,
+        turnModel,
+      ).catch(() => null);
+      await linkPendingMedia(_uid);
+      await appendMessage(
+        sessionId,
+        "assistant",
+        welcomeText,
+        process.env.CHAT_MODEL || null,
+      ).catch(() => {});
+      await sendTextMessage(psid, welcomeText).catch((e) =>
+        console.error("[Messenger] problem welcome send failed", {
+          psid: maskPsid(psid),
+          sessionId,
+          ...errInfo(e),
+        }),
+      );
+
+      // Automatically send the two initial photos (problem + installed result),
+      // unless they were already sent in this session.
+      try {
+        void sendTypingOn(psid);
+        const custName = await getSessionCustomerName(sessionId);
+        const dbSessionId = await getOrCreateSession(
+          sessionId,
+          custName,
+        ).catch(() => null);
+        const sent = sentMediaGroups.get(sessionId) ?? new Set<number>();
+        for (const slug of INITIAL_PROBLEM_MEDIA_SLUGS) {
+          const group = await db
+            .selectFrom("media_groups")
+            .select(["id", "slug"])
+            .where("slug", "=", slug)
+            .executeTakeFirst();
+          if (!group) continue;
+
+          // Skip if already sent in this session.
+          let alreadySent = sent.has(group.id);
+          if (!alreadySent && dbSessionId) {
+            const existing = await db
+              .selectFrom("chat_session_media_sends")
+              .select("id")
+              .where("session_id", "=", dbSessionId)
+              .where("group_id", "=", group.id)
+              .executeTakeFirst();
+            if (existing) alreadySent = true;
+          }
+          if (alreadySent) continue;
+
+          const i18n = await db
+            .selectFrom("media_group_i18n")
+            .select(["title"])
+            .where("group_id", "=", group.id)
+            .where("language", "=", language)
+            .executeTakeFirst();
+          const title = i18n?.title ?? slug;
+
+          const assets = await db
+            .selectFrom("media_assets")
+            .select(["id", "public_url", "media_type"])
+            .where("group_id", "=", group.id)
+            .orderBy("id", "asc")
+            .execute();
+
+          let sentAny = false;
+          for (const a of assets.slice(0, 2)) {
+            try {
+              await sendMediaAttachment(
+                psid,
+                a.media_type === "video" ? "video" : "image",
+                a.public_url,
+              );
+              sentAny = true;
+            } catch (e) {
+              console.error("[Messenger] initial problem media send failed", {
+                psid: maskPsid(psid),
+                sessionId,
+                groupId: group.id,
+                assetId: a.id,
+                ...errInfo(e),
+              });
+            }
+          }
+
+          if (sentAny) {
+            sent.add(group.id);
+            sentMediaGroups.set(sessionId, sent);
+            if (dbSessionId) {
+              try {
+                await db
+                  .insertInto("chat_session_media_sends")
+                  .values({
+                    session_id: dbSessionId,
+                    group_id: group.id,
+                    asset_ids: JSON.stringify(assets.map((a) => a.id)),
+                    title,
+                    reason: "initial_problem_welcome",
+                    score: 0,
+                  })
+                  .execute();
+              } catch (e) {
+                console.error(
+                  "[Messenger] initial problem media tracking failed",
+                  {
+                    psid: maskPsid(psid),
+                    sessionId,
+                    groupId: group.id,
+                    ...errInfo(e),
+                  },
+                );
+              }
+            }
+            // Small humanized delay between the two photos.
+            await new Promise((r) => setTimeout(r, 700));
+          }
+        }
+      } catch (mediaErr) {
+        console.error("[Messenger] initial problem media flow failed", {
+          psid: maskPsid(psid),
+          sessionId,
+          ...errInfo(mediaErr),
+        });
+      }
+
+      return;
+    }
+
     const lastAssistantText = [...thread]
       .reverse()
       .find((m) => m.role === "assistant")?.content
