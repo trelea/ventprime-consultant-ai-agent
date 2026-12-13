@@ -1,14 +1,14 @@
 {
   "ro": {
-    "sha256": "88dca54c9138658ea1fcc3a957546ba8f4e49174dc33f0cbe0b14fa6f8ef83d4",
-    "chars": 26052
+    "sha256": "bc24db33a8db0d3d28cb2290558fb6c3e05fef5436eb1ec6c07938fc2d52b2bc",
+    "chars": 27497
   },
   "ru": {
-    "sha256": "eef6b19f5b40f0f1d59f1cb104710372af1908c51accf397a3e27177dc944750",
-    "chars": 26050
+    "sha256": "4dd67b6fbd42da339d7cc15483af67a7d4424d29ff713989b73e853316c59146",
+    "chars": 27495
   },
   "en": {
-    "sha256": "24e9c38094b919d301d7abe65e8f987e01a98219c833cdce804ed89840ce3bc7",
-    "chars": 26050
+    "sha256": "9990d70d037efacbf225ef4d077ae283fe0665b6b13af7e9abada104cf599a74",
+    "chars": 27495
   }
 }

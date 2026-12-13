@@ -82,6 +82,34 @@ function topicBoost(slug: string, queryText: string): number {
     "curat",
     "чист",
   );
+  const wantsFacade = has(
+    "fațad",
+    "fatad",
+    "facade",
+    "fasad",
+    "фасад",
+    "integrit",
+    "deterior",
+    "desprind",
+    "откол",
+    "скол",
+    "поврежд",
+    "chip",
+    "crack",
+    "break",
+    "riscul",
+    "risk",
+    "metod",
+    "method",
+    "arăta",
+    "arata",
+    "look",
+    "выгляд",
+    "exterior",
+    "interior",
+    "внутр",
+    "снаруж",
+  );
   const wantsInstall = has(
     "instal",
     "montaj",
@@ -146,9 +174,16 @@ function topicBoost(slug: string, queryText: string): number {
     if (wantsSystemLook) boost += 0.05;
   }
   if (slug.includes("clean_core_drilling")) {
-    if (wantsHole) boost += 0.18;
+    if (wantsHole || wantsFacade) boost += 0.18;
+    if (wantsFacade) boost += 0.12;
     if (wantsInstall) boost += 0.06;
     if (has("gaur", "дыр", "hole", "drill", "сверл")) boost += 0.06;
+  }
+  if (slug.includes("clean_drilling_interior_to_exterior")) {
+    if (wantsHole || wantsFacade) boost += 0.18;
+    if (wantsFacade) boost += 0.12;
+    if (wantsInstall || wantsResult || wantsSystemLook) boost += 0.08;
+    if (has("gaur", "дыр", "hole", "drill", "сверл", "proces", "process")) boost += 0.06;
   }
   if (slug.includes("nursery_dual_valve")) {
     if (wantsInstall || wantsResult) boost += 0.1;
@@ -205,6 +240,23 @@ function topicBoost(slug: string, queryText: string): number {
     );
   const strongHole =
     wantsHole && has("gaur", "дыр", "hole", "drill", "сверл", "foraj");
+  const strongFacade =
+    wantsFacade &&
+    has(
+      "fațad",
+      "fatad",
+      "facade",
+      "fasad",
+      "фасад",
+      "metod",
+      "method",
+      "arăta",
+      "arata",
+      "look",
+      "выгляд",
+      "riscul",
+      "risk",
+    );
   const strongMold =
     wantsMold &&
     has(
@@ -218,7 +270,18 @@ function topicBoost(slug: string, queryText: string): number {
       "конденс",
     );
   if (strongKiv && !slug.includes("kiv_125")) boost -= 0.05;
-  if (strongHole && !slug.includes("clean_core_drilling")) boost -= 0.04;
+  if (
+    strongHole &&
+    !slug.includes("clean_core_drilling") &&
+    !slug.includes("clean_drilling_interior_to_exterior")
+  )
+    boost -= 0.04;
+  if (
+    strongFacade &&
+    !slug.includes("clean_core_drilling") &&
+    !slug.includes("clean_drilling_interior_to_exterior")
+  )
+    boost -= 0.06;
   if (
     strongMold &&
     !(

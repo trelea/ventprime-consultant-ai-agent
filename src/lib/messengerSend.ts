@@ -255,7 +255,7 @@ export async function sendMediaAttachment(
           type,
           payload: {
             url,
-            is_reusable: true,
+            is_reusable: false,
           },
         },
       },

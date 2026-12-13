@@ -18,6 +18,7 @@ import {
 } from "./lead.js";
 import {
   delayNoCallMatcher,
+  drillingFacadeMatcher,
   existingHoleMatcher,
   gasBoilerMatcher,
   hoodServiceMatcher,
@@ -30,6 +31,7 @@ import {
   type RuleContext,
 } from "./match.js";
 import { EXISTING_HOLE_RULE } from "./topics/existing-hole.js";
+import { DRILLING_FACADE_RULE } from "./topics/drilling-facade.js";
 import { GAS_BOILER_RULE } from "./topics/gas-boiler.js";
 import {
   HOOD_EXHAUST_RULE,
@@ -104,6 +106,13 @@ const SECTIONS: RuleSection[] = [
     when: existingHoleMatcher,
     sepBefore: "\n",
     render: staticText(EXISTING_HOLE_RULE),
+  },
+  {
+    id: "drillingFacade",
+    always: false,
+    when: drillingFacadeMatcher,
+    sepBefore: "\n",
+    render: staticText(DRILLING_FACADE_RULE),
   },
   {
     id: "gasBoiler",

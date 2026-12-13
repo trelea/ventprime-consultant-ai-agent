@@ -29,6 +29,8 @@ import {
   buildRuleBlocks,
   buildSessionFacts,
 } from "../lib/prompt-rules/index.js";
+import { isDrillingFacadeQuery } from "../lib/prompt-rules/match.js";
+import { classifyDrillingFacadeIntent } from "../lib/drillingFacadeIntent.js";
 import { chunkReply } from "../lib/messageChunking.js";
 import {
   decideMessageStyle,
@@ -566,6 +568,16 @@ export async function processMessengerBuffer(
       ).trim();
     let language = langSource ? await detectLanguageSmart(langSource) : "ro";
 
+    // LLM-classified intent for drilling/facade integrity (robust to paraphrases).
+    // Computed once per turn and reused for prompt rules + media override.
+    const historyForDrilling = thread
+      .map((m: any) => String(m?.content ?? ""))
+      .join(" ");
+    const drillingFacadeIntent = await classifyDrillingFacadeIntent(
+      cleanedForLang || cleaned,
+      historyForDrilling,
+    );
+
     // Customer-requested exact welcome message on the first turn when the
     // client mentions condensation/humidity/mold/lack of fresh air.
     // Deterministic guard: bypasses the LLM so the wording stays verbatim.
@@ -903,6 +915,272 @@ export async function processMessengerBuffer(
               mediaDecisionCaption = decision.user_caption || "";
             }
           }
+          // Deterministic override: drilling/facade-integrity questions always
+          // get the clean core-drilling group (inside + outside) photos,
+          // regardless of the LLM media decision.
+          try {
+            if (drillingFacadeIntent) {
+              const combinedDrillingText = `${cleaned} ${(thread as any[])
+                .slice(-3)
+                .map((m: any) => String(m?.content ?? ""))
+                .join(" ")}`;
+              const wantsExteriorDrilling = /exterior|afară|afara|snaруж|outside|fațad|fatad|fasad|фасад/i.test(
+                combinedDrillingText,
+              );
+              const wantsInteriorDrilling = /interior|înăuntru|inăuntru|vnutr|inside|din cameră|din camera/i.test(
+                combinedDrillingText,
+              );
+              const explicitImageDrillingRequest = /poz[aă]|imagine|foto|photo|picture|detali/i.test(
+                combinedDrillingText,
+              );
+              const photoGroup = await db
+                .selectFrom("media_groups")
+                .selectAll()
+                .where("slug", "=", "5_clean_core_drilling_wall_facade")
+                .executeTakeFirst();
+              const videoGroup = await db
+                .selectFrom("media_groups")
+                .selectAll()
+                .where("slug", "=", "8_clean_drilling_interior_to_exterior")
+                .executeTakeFirst();
+              if (photoGroup) {
+                const photoI18n = await db
+                  .selectFrom("media_group_i18n")
+                  .selectAll()
+                  .where("group_id", "=", photoGroup.id)
+                  .where("language", "=", ["ro", "ru", "en"].includes(language)
+                    ? language
+                    : "ro")
+                  .executeTakeFirst();
+                const photoAssets = await db
+                  .selectFrom("media_assets")
+                  .selectAll()
+                  .where("group_id", "=", photoGroup.id)
+                  .orderBy("id", "asc")
+                  .execute();
+                const videoAlreadySelected = videoGroup
+                  ? approvedMedia.some((c) => c.group_id === videoGroup.id)
+                  : false;
+                if (videoAlreadySelected && videoGroup && photoAssets.length > 0) {
+                  // When the media decision already found the process video relevant,
+                  // send one key drilling photo together with that video instead of
+                  // the two static photos, so the user also sees the real process.
+                  const videoI18n = await db
+                    .selectFrom("media_group_i18n")
+                    .selectAll()
+                    .where("group_id", "=", videoGroup.id)
+                    .where("language", "=", ["ro", "ru", "en"].includes(language)
+                      ? language
+                      : "ro")
+                    .executeTakeFirst();
+                  const videoAssets = await db
+                    .selectFrom("media_assets")
+                    .selectAll()
+                    .where("group_id", "=", videoGroup.id)
+                    .orderBy("id", "asc")
+                    .execute();
+                  const photoIndex =
+                    wantsExteriorDrilling && photoAssets.length > 1 ? 1 : 0;
+                  const chosenPhoto = photoAssets[photoIndex];
+                  const pickedPhoto = chosenPhoto
+                    ? [
+                        {
+                          id: chosenPhoto.id,
+                          public_url: chosenPhoto.public_url,
+                          media_type: (chosenPhoto.media_type === "video"
+                            ? "video"
+                            : "image") as "image" | "video",
+                        },
+                      ]
+                    : [];
+                  const pickedVideo = videoAssets.slice(0, 1).map((a) => ({
+                    id: a.id,
+                    public_url: a.public_url,
+                    media_type: (a.media_type === "video"
+                      ? "video"
+                      : "image") as "image" | "video",
+                  }));
+                  if (pickedPhoto.length > 0 && pickedVideo.length > 0) {
+                    approvedMedia = [];
+                    approvedMedia.push({
+                      group_id: photoGroup.id,
+                      title: photoI18n?.title ?? "drilling example",
+                      reason: "drilling_facade_integrity",
+                      score: null,
+                      assets: pickedPhoto,
+                    });
+                    approvedMedia.push({
+                      group_id: videoGroup.id,
+                      title: videoI18n?.title ?? "drilling example",
+                      reason: "drilling_facade_integrity",
+                      score: null,
+                      assets: pickedVideo,
+                    });
+                    mediaDecisionCaption = "";
+                  }
+                } else if (
+                  explicitImageDrillingRequest &&
+                  (wantsInteriorDrilling || wantsExteriorDrilling) &&
+                  photoAssets.length > 0
+                ) {
+                  const photoIndex =
+                    wantsExteriorDrilling && photoAssets.length > 1 ? 1 : 0;
+                  const singlePhoto = photoAssets[photoIndex];
+                  if (singlePhoto) {
+                    approvedMedia = [];
+                    approvedMedia.push({
+                      group_id: photoGroup.id,
+                      title: photoI18n?.title ?? "drilling example",
+                      reason: "drilling_facade_integrity",
+                      score: null,
+                      assets: [
+                        {
+                          id: singlePhoto.id,
+                          public_url: singlePhoto.public_url,
+                          media_type: (singlePhoto.media_type === "video"
+                            ? "video"
+                            : "image") as "image" | "video",
+                        },
+                      ],
+                    });
+                    mediaDecisionCaption = "";
+                  }
+                } else if (photoAssets.length > 0) {
+                  // Default facade/damage case: send the two drilling photos.
+                  const pickedAssets = photoAssets.slice(0, 2).map((a) => ({
+                    id: a.id,
+                    public_url: a.public_url,
+                    media_type: (a.media_type === "video" ? "video" : "image") as
+                      | "image"
+                      | "video",
+                  }));
+                  if (pickedAssets.length > 0) {
+                    approvedMedia = [];
+                    approvedMedia.push({
+                      group_id: photoGroup.id,
+                      title: photoI18n?.title ?? "drilling example",
+                      reason: "drilling_facade_integrity",
+                      score: null,
+                      assets: pickedAssets,
+                    });
+                    mediaDecisionCaption = "";
+                  }
+                }
+              }
+            }
+          } catch (overrideErr) {
+            console.error(
+              "[Media] drilling facade override failed:",
+              overrideErr,
+            );
+          }
+
+          // Deterministic override: explicit video/example requests always get
+          // the process video, so the assistant never claims "no video prepared".
+          try {
+            const combinedText = `${cleaned} ${(thread as any[])
+              .slice(-3)
+              .map((m: any) => String(m?.content ?? ""))
+              .join(" ")}`;
+            const explicitVideoRequest = /\\bvideo\\b|clip|filmuleț|filmulet|ролик|видео/i.test(
+              combinedText,
+            );
+            const drillingProcessRequest =
+              /\\bproces\\b|procesul|desfășoar|desfasoar|cum se (face|faceți|desfășoară)|cum faceti|cum lucrati|etap/i.test(
+                combinedText,
+              );
+            if (explicitVideoRequest || (drillingProcessRequest && !drillingFacadeIntent)) {
+              const videoGroup = await db
+                .selectFrom("media_groups")
+                .selectAll()
+                .where("slug", "=", "8_clean_drilling_interior_to_exterior")
+                .executeTakeFirst();
+              const photoGroup = await db
+                .selectFrom("media_groups")
+                .selectAll()
+                .where("slug", "=", "5_clean_core_drilling_wall_facade")
+                .executeTakeFirst();
+              if (videoGroup) {
+                const videoI18n = await db
+                  .selectFrom("media_group_i18n")
+                  .selectAll()
+                  .where("group_id", "=", videoGroup.id)
+                  .where("language", "=", ["ro", "ru", "en"].includes(language)
+                    ? language
+                    : "ro")
+                  .executeTakeFirst();
+                const videoAssets = await db
+                  .selectFrom("media_assets")
+                  .selectAll()
+                  .where("group_id", "=", videoGroup.id)
+                  .orderBy("id", "asc")
+                  .execute();
+                const pickedVideo = videoAssets.slice(0, 1).map((a) => ({
+                  id: a.id,
+                  public_url: a.public_url,
+                  media_type: (a.media_type === "video"
+                    ? "video"
+                    : "image") as "image" | "video",
+                }));
+                if (pickedVideo.length > 0) {
+                  approvedMedia = [];
+                  if (photoGroup) {
+                    const photoI18n = await db
+                      .selectFrom("media_group_i18n")
+                      .selectAll()
+                      .where("group_id", "=", photoGroup.id)
+                      .where("language", "=", ["ro", "ru", "en"].includes(language)
+                        ? language
+                        : "ro")
+                      .executeTakeFirst();
+                    const photoAssets = await db
+                      .selectFrom("media_assets")
+                      .selectAll()
+                      .where("group_id", "=", photoGroup.id)
+                      .orderBy("id", "asc")
+                      .execute();
+                    const wantsExteriorVideo = /exterior|afară|afara|snaруж|outside|fațad|fatad|fasad|фасад/i.test(
+                      combinedText,
+                    );
+                    const photoIndex =
+                      wantsExteriorVideo && photoAssets.length > 1 ? 1 : 0;
+                    const chosenPhotoAsset =
+                      photoAssets.length > 0 ? photoAssets[photoIndex] : undefined;
+                    const pickedPhoto = chosenPhotoAsset
+                      ? [
+                          {
+                            id: chosenPhotoAsset.id,
+                            public_url: chosenPhotoAsset.public_url,
+                            media_type: (chosenPhotoAsset.media_type === "video"
+                              ? "video"
+                              : "image") as "image" | "video",
+                          },
+                        ]
+                      : [];
+                    if (pickedPhoto.length > 0) {
+                      approvedMedia.push({
+                        group_id: photoGroup.id,
+                        title: photoI18n?.title ?? "drilling example",
+                        reason: "drilling_visual",
+                        score: null,
+                        assets: pickedPhoto,
+                      });
+                    }
+                  }
+                  approvedMedia.push({
+                    group_id: videoGroup.id,
+                    title: videoI18n?.title ?? "drilling example",
+                    reason: "drilling_visual",
+                    score: null,
+                    assets: pickedVideo,
+                  });
+                  mediaDecisionCaption = "";
+                }
+              }
+            }
+          } catch (overrideErr) {
+            console.error("[Media] video request override failed:", overrideErr);
+          }
         }
       } catch (mediaErr) {
         console.error("media selection/decision failed:", mediaErr);
@@ -1100,6 +1378,7 @@ export async function processMessengerBuffer(
         captureActive: Boolean(activeCapture),
         lateContactComplaint,
         leadIntent: latestLead?.intent ?? null,
+        drillingFacadeIntent,
       });
       const systemContent = [
         {

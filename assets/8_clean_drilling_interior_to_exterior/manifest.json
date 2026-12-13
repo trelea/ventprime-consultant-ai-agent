@@ -1,0 +1,28 @@
+{
+  "slug": "8_clean_drilling_interior_to_exterior",
+  "service_slug": "gaurire-curata",
+  "i18n": {
+    "ru": {
+      "title": "Как мы сверлим стену изнутри наружу: точное и аккуратное сверление без повреждения фасада",
+      "description": "Короткое видео реального монтажа: мастер сверлит отверстие в стене из комнаты на улицу. Показываем метод — алмазное корончатое сверление без удара и перфорации, точное позиционирование, защита стены плёнкой, сбор пыли пылесосом. Внутри остаётся чисто, обои не пачкаются; снаружи — аккуратное ровное отверстие, фасад не скалывается. Видео показывает, как выглядит результат и как проходит работа, чтобы вы были уверены в целостности фасада.",
+      "tags": "сверление, алмазное сверление, изнутри наружу, фасад, целостность фасада, без пыли, точность, метод гаурения, процесс работы, пример работы"
+    },
+    "ro": {
+      "title": "Cum găurim peretele din interior spre exterior: găurire precisă și curată, fără deteriorarea fațadei",
+      "description": "Video scurt dintr-un montaj real: meșterul găurește peretele din cameră spre exterior. Arătăm metoda — carotare diamantată, fără percuție, poziționare precisă, protejarea peretelui cu folie și colectarea prafului cu aspiratorul. În cameră rămâne curat, tapetul nu se murdărește; la exterior rămâne o gaură uniformă și îngrijită, iar fațada nu se ciobește. Video arată cum arată rezultatul și cum se desfășoară lucrarea, pentru a vă liniști privind integritatea fațadei.",
+      "tags": "gaurire, carotare diamantata, din interior spre exterior, fatada, integritate fatada, fara praf, precizie, metoda de gaurire, proces de lucru, exemplu lucrare"
+    },
+    "en": {
+      "title": "How we drill from interior to exterior: precise, clean drilling without damaging the facade",
+      "description": "Short video from a real installation: the technician drills a wall opening from the room to the outside. We show the method — diamond core drilling, no hammering/percussion, precise positioning, wall protected with film, dust collected by vacuum. The room stays clean and wallpaper untouched; outside there is a neat, even opening and the facade is not chipped. The video shows what the result looks like and how the work proceeds, so you can feel confident about facade integrity.",
+      "tags": "drilling, diamond core drilling, interior to exterior, facade, facade integrity, no dust, precision, drilling method, work process, project example"
+    }
+  },
+  "assets": [
+    {
+      "file": "video.mp4",
+      "media_type": "video",
+      "language": null
+    }
+  ]
+}

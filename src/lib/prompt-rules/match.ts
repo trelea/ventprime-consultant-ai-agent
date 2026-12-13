@@ -15,6 +15,8 @@ export interface RuleContext {
   lateContactComplaint?: boolean;
   /** "consultation" | "installation_request" | "unknown" | null */
   leadIntent?: string | null;
+  /** LLM-classified drilling/facade-integrity intent (optional). */
+  drillingFacadeIntent?: boolean;
 }
 
 function combined(ctx: RuleContext): string {
@@ -33,6 +35,10 @@ const EXISTING_HOLE_RE = /(gaur|găur|orific|отверсти|existing holes?)/i
 const GAS_RE = /(central[ăa]|centrala|boiler|газов|кот[её]л|котельн|\bgaz\b)/i;
 const RECUPERATOR_RE =
   /(recuperator|рекуператор|hrv|erv|heat recovery|recuperare de c[ăa]ldur)/i;
+const DRILLING_KEYWORDS_RE =
+  /(găur|gaur|drill|сверл|отверст|дыр|carot|carote|diamant|diamond|burgh|burgiu|burgiul|burghiu)/i;
+const FACADE_DRILLING_INTENT_RE =
+  /(fațad|fatad|facade|fasad|фасад|integrit|deterior|desprind|откол|скол|поврежд|chip|crack|break|risc|risk|metod|method|arăta|arata|look|выгляд|exterior|interior|внутр|снаруж|metoda|metodei)/i;
 const PHOTOS_TOPIC_RE =
   /(mold|mucegai|condens|umid|kiv|kiy|gaur|găur|drill|hole|montaj|instal|плес|конденсат|влаж|клапан|сверл|отверсти)/i;
 const INSTALL_TOPIC_RE = /(instal|montaj|установ|монтаж|заявк)/i;
@@ -58,6 +64,20 @@ export const gasBoilerMatcher = (ctx: RuleContext): boolean =>
 
 export const recuperatorMatcher = (ctx: RuleContext): boolean =>
   RECUPERATOR_RE.test(combined(ctx));
+
+export const drillingFacadeMatcher = (ctx: RuleContext): boolean => {
+  if (typeof ctx.drillingFacadeIntent === "boolean") {
+    return ctx.drillingFacadeIntent;
+  }
+  const c = combined(ctx);
+  if (!DRILLING_KEYWORDS_RE.test(c)) return false;
+  if (FACADE_DRILLING_INTENT_RE.test(c)) return true;
+  return false;
+};
+
+export function isDrillingFacadeQuery(text: string): boolean {
+  return drillingFacadeMatcher({ userText: text || "", historyUserText: "" });
+}
 
 export const photosMatcher = (ctx: RuleContext): boolean =>
   Boolean(ctx.isPriceQuery) ||

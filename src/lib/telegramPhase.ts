@@ -95,12 +95,17 @@ async function resolveLeadSessionId(
 }
 
 async function countLeadImages(sessionDbId: number): Promise<number> {
+  // Must mirror sendUnsentLeadImages' eligibility filter: only images that
+  // are actually sendable right now (archived/analyzed, not still pending)
+  // are counted. Pending rows (content_hash may already be set mid-pipeline)
+  // are delivered later via the late-photo requeue, which edits this count.
   const rows = await db
     .selectFrom("chat_message_media")
     .select("id")
     .where("session_id", "=", sessionDbId)
     .where("media_type", "=", "image")
     .where("content_hash", "is not", null)
+    .where("status", "!=", "pending")
     .execute();
   return rows.length;
 }
