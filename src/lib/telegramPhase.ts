@@ -595,6 +595,36 @@ async function forceReleaseClaim(leadId: number): Promise<void> {
   }
 }
 
+// A claim (state 2) stamps updated_at at claim time and nothing updates it
+// while processing, so a row claimed for longer than this was abandoned
+// mid-pass (isolate evicted / runtime killed between claim and the catch
+// block's releaseClaim). getPendingLeads only selects 0/null, so without a
+// sweeper such a lead would never be retried. 15min exceeds any legitimate
+// pass (LLM summary + photo uploads) yet bounds the loss.
+const TELEGRAM_CLAIM_STALE_MS = 15 * 60_000;
+
+export async function reclaimStaleTelegramClaims(): Promise<void> {
+  try {
+    const cutoff = new Date(Date.now() - TELEGRAM_CLAIM_STALE_MS).toISOString();
+    const res = await db
+      .updateTable("lead_submissions")
+      .set({ telegram_phase_submitted: 0 } as any)
+      .where("telegram_phase_submitted", "=", 2)
+      .where("updated_at", "<", cutoff)
+      .execute();
+    const updated = (res as any)?.[0];
+    const n = Number(updated?.numUpdatedRows ?? updated?.numChangedRows ?? 0);
+    if (n > 0) {
+      console.warn("[TelegramPhase] reclaimed stale claims", {
+        count: n,
+        olderThan: cutoff,
+      });
+    }
+  } catch (e) {
+    console.error("[TelegramPhase] reclaim stale claims failed", errInfo(e));
+  }
+}
+
 export async function processTelegramPhaseQueue(
   limit = 5,
 ): Promise<{ processed: number; sent: number; failed: number }> {
@@ -603,6 +633,8 @@ export async function processTelegramPhaseQueue(
     console.warn("[TelegramPhase] disabled (missing token/chat id)");
     return result;
   }
+
+  await reclaimStaleTelegramClaims();
 
   let pending: LeadRow[] = [];
   try {
