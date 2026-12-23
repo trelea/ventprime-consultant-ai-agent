@@ -163,6 +163,7 @@ export async function appendMessage(
   role: ChatMessage["role"],
   content: string,
   modelUsed: string | null = null,
+  isComment = false,
 ): Promise<number> {
   const sessionId = await getOrCreateSession(sessionKey);
   const inserted = await db
@@ -172,6 +173,7 @@ export async function appendMessage(
       role,
       content,
       model_used: modelUsed,
+      is_comment: isComment ? 1 : 0,
       created_at: new Date().toISOString(),
     })
     .returning("id")

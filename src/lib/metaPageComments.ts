@@ -313,7 +313,8 @@ export async function handlePageCommentEvent(
     try {
       await getOrCreateSession(sessionKey, event.from?.name);
       if (commentText.trim()) {
-        await appendMessage(sessionKey, "user", commentText);
+        // Mark as comment so Webhook Logs can classify this inbound webhook event.
+        await appendMessage(sessionKey, "user", commentText, null, true);
       }
       await appendMessage(
         sessionKey,

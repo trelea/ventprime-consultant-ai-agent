@@ -31,6 +31,8 @@ export interface Database {
     role: string;
     content: string;
     model_used: string | null;
+    // 1 when the inbound user message came from a Page comment webhook (not Messenger).
+    is_comment: Generated<number>;
     created_at: Generated<string>;
   };
   // Incoming user media (voice notes first). content_hash is the SHA-256

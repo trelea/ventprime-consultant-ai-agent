@@ -17,6 +17,8 @@
     "check:incoming-media": "tsx scripts/check-incoming-media.ts",
     "check:telegram-media": "tsx scripts/check-telegram-media.ts",
     "check:chat-retry": "tsx scripts/check-chat-retry.ts",
+    "check:meta-admin": "tsx scripts/check-meta-admin.ts",
+    "css:admin": "node scripts/build-admin-css.mjs",
     "prompt:snapshot": "tsx scripts/prompt-snapshot.ts",
     "media:seed": "tsx scripts/seed-media.ts",
     "migrate:create": "tsx scripts/migrate-create.ts",
@@ -37,8 +39,10 @@
     "kysely": "^0.29.9"
   },
   "devDependencies": {
+    "@tailwindcss/cli": "^4.3.5",
     "@types/node": "^26.1.1",
     "esbuild": "^0.28.2",
+    "tailwindcss": "^4.3.5",
     "tsx": "^4.23.0",
     "typescript": "^7.0.2"
   }

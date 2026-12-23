@@ -52,6 +52,34 @@ export function rateLimit(key: string, limit = 20, windowMs = 60_000): boolean {
   return true;
 }
 
+/** Peek: has this key exhausted its failure budget in the current window? */
+export function isRateLimited(
+  key: string,
+  limit = 5,
+  windowMs = 5 * 60_000,
+): boolean {
+  const b = rateBuckets.get(key);
+  if (!b || Date.now() > b.reset) return false;
+  void windowMs;
+  return b.count >= limit;
+}
+
+/** Record one failed attempt against the key (starts a window if needed). */
+export function recordRateFailure(key: string, windowMs = 5 * 60_000): void {
+  const now = Date.now();
+  const b = rateBuckets.get(key);
+  if (!b || now > b.reset) {
+    rateBuckets.set(key, { count: 1, reset: now + windowMs });
+    return;
+  }
+  b.count += 1;
+}
+
+/** Forget all recorded failures for the key (e.g. after a successful login). */
+export function clearRateFailures(key: string): void {
+  rateBuckets.delete(key);
+}
+
 export const processedMids = new Set<string>();
 
 export const msgBuffers = new Map<string, MsgBuffer>();
